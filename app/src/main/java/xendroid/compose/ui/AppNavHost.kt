@@ -3,6 +3,7 @@ package xendroid.compose.ui
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,6 +26,7 @@ import androidx.navigation.NavType
 import androidx.navigation.navArgument
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import xendroid.compose.AppContainer
 import xendroid.compose.data.GameFormat
@@ -110,6 +112,8 @@ fun AppNavHost(container: AppContainer) {
     var gamertag by remember { mutableStateOf<String?>(null) }
     // About asks for the setup assistant again: the library opens it once.
     var assistantRequested by remember { mutableStateOf(false) }
+    // The Xbox 360 Experience switch (the side bar, the Start menu) follows the choice as it changes.
+    val x360On = rememberUpdatedState(xendroid.compose.ui.x360.rememberX360Experience())
     val navigator = remember(nav, mode) {
         object : XdNavigator {
             /** A top-level area: one entry above the library, never a stack of them. */
@@ -143,9 +147,19 @@ fun AppNavHost(container: AppContainer) {
             override val gamertag: String? get() = gamertag
             override fun toggleInputMode() = InputModeStore.write(context,
                 if (mode == InputMode.CONTROLLER) InputModePref.TOUCH else InputModePref.CONTROLLER)
+            override val x360Available: Boolean get() = true
+            override val x360: Boolean get() = x360On.value
+            override fun setX360(on: Boolean, open: Boolean) {
+                xendroid.compose.ui.x360.X360ExperienceStore.setEnabled(context, on)
+                // The dashboard stands in for the library: back there, it starts at once.
+                if (open) { collectionsArea = false; nav.popBackStack(Routes.LIBRARY, inclusive = false) }
+            }
         }
     }
+    // The screens the dashboard's tiles open have the move sound of settings; the dashboard its own.
+    val screen = nav.currentBackStackEntryAsState().value?.destination?.route
     ProvideXdNavigation(navigator, remember { xendroid.compose.gamepad.MenuButtonPrefs.swapConfirm(context) }) {
+    xendroid.compose.ui.x360.ProvideSettingsMove(screen, active = x360On.value && screen != null && screen != Routes.LIBRARY) {
     // Round 2: back from a session, what it suggests changing (when there is something).
     xendroid.compose.ui.advice.SessionAdviceHost { titleId, path ->
         val games = runCatching { container.repository.cachedGames() }.getOrDefault(emptyList())
@@ -169,54 +183,97 @@ fun AppNavHost(container: AppContainer) {
             LaunchedEffect(profile) { gamertag = profile }
             // The first-run assistant creates the first profile through it.
             val profiles: ProfileManagerViewModel = viewModel(factory = container.profileManagerViewModelFactory())
-            GameLibraryScreen(
-                viewModel = vm,
-                compressVm = compressVm,
-                onOpenGame = { game, section -> navigateOnce(gameRoute(game, section)) },
-                gameSettings = { titleId -> viewModel(key = "panel-settings-$titleId", factory = container.gameSettingsViewModelFactory(titleId)) },
-                collectionsArea = collectionsArea,
-                areaReset = areaReset,
-                onAreaHandled = { areaReset = false },
-                onOpenSettings = { navigateOnce(Routes.SETTINGS) },
-                onOpenKeymap = { navigateOnce(Routes.KEYMAP) },
-                onOpenAbout = { navigateOnce(Routes.ABOUT) },
-                onOpenProfiles = { navigateOnce(Routes.PROFILES) },
-                onOpenTouchControls = { navigateOnce(Routes.GAMEPAD_EDITOR) },
-                onOpenPerGameSettings = { titleId, name, format, launchUri ->
-                    navigateOnce(
-                        "${Routes.PER_GAME_SETTINGS}/$titleId" +
-                            "?name=${Uri.encode(name)}" +
-                            "&format=${format.name}" +
-                            "&uri=${Uri.encode(launchUri)}"
+            // The Xbox 360 Experience (the side bar's switch) stands in for the library once the setup
+            // assistant has run; the assistant itself (first run, or asked again from About) stays the
+            // library's, and the dashboard comes back when it closes.
+            val x360 = xendroid.compose.ui.x360.rememberX360Experience()
+            var firstRunDone by remember { mutableStateOf(xendroid.compose.ui.library.FirstRunStore.done(context)) }
+            var assistantInLibrary by rememberSaveable { mutableStateOf(false) }
+            val dashboard = x360 && firstRunDone && !assistantInLibrary && !assistantRequested
+            // The rail's "Games" asks the library to start its filter over; the dashboard has none.
+            if (dashboard) LaunchedEffect(areaReset) { if (areaReset) areaReset = false }
+            androidx.compose.animation.Crossfade(dashboard, label = "x360-experience") { showDashboard ->
+                if (showDashboard) {
+                    xendroid.compose.ui.x360.X360Dashboard(
+                        viewModel = vm,
+                        compressVm = compressVm,
+                        links = xendroid.compose.ui.x360.X360Links(
+                            onOpenGame = { game -> navigateOnce(gameRoute(game)) },
+                            onOpenSettings = { navigateOnce(Routes.SETTINGS) },
+                            onOpenSettingsSection = { section -> navigateOnce("${Routes.SETTINGS}/${Uri.encode(section)}") },
+                            onOpenProfiles = { navigateOnce(Routes.PROFILES) },
+                            onOpenControls = { navigateOnce(Routes.CONTROLS) },
+                            onOpenDrivers = { navigateOnce(Routes.DRIVERS) },
+                            onOpenContent = { navigateOnce(Routes.CONTENT) },
+                            onOpenInstallContent = { navigateOnce("${Routes.CONTENT}?section=${xendroid.compose.ui.content.ContentSections.INSTALL}") },
+                            onOpenGameFolders = { navigateOnce(Routes.GAME_FOLDERS) },
+                            onOpenDiagnostics = { navigateOnce("${Routes.DIAGNOSTICS}?title=") },
+                            onOpenBenchmark = { navigateOnce(Routes.BENCHMARK) },
+                            onOpenPhoneController = { navigateOnce(Routes.PHONE_CONTROLLER) },
+                            onOpenControllerTest = { navigateOnce(Routes.CONTROLLER_TEST) },
+                            onOpenTouchEditor = { navigateOnce(Routes.GAMEPAD_EDITOR) },
+                            onOpenUpdates = { navigateOnce(Routes.UPDATES) },
+                            onOpenAbout = { navigateOnce(Routes.ABOUT) },
+                            onInstallFromDisc = { path -> navigateOnce("${Routes.INSTALL_CONTENT}?src=" + Uri.encode(path)) },
+                            onExitExperience = { xendroid.compose.ui.x360.X360ExperienceStore.setEnabled(context, false) },
+                        ),
                     )
-                },
-                onOpenGamePatches = { titleId, name ->
-                    navigateOnce("${Routes.GAME_PATCHES}/$titleId?name=${Uri.encode(name)}")
-                },
-                onOpenContentManager = { titleId, name ->
-                    navigateOnce("${Routes.CONTENT_MANAGER}/$titleId?name=${Uri.encode(name)}")
-                },
-                onOpenSaves = { titleId, name ->
-                    navigateOnce("${Routes.SAVES}/$titleId?name=${Uri.encode(name)}")
-                },
-                onOpenDiagnostics = { titleId ->
-                    navigateOnce("${Routes.DIAGNOSTICS}?title=${titleId.orEmpty()}")
-                },
-                onOpenInstallContent = { navigateOnce("${Routes.CONTENT}?section=${xendroid.compose.ui.content.ContentSections.INSTALL}") },
-                onInstallFromDisc = { path ->
-                    navigateOnce("${Routes.INSTALL_CONTENT}?src=" + Uri.encode(path))
-                },
-                onOpenPhoneController = { navigateOnce(Routes.PHONE_CONTROLLER) },
-                onOpenControllerTest = { navigateOnce(Routes.CONTROLLER_TEST) },
-                onOpenBenchmark = { navigateOnce(Routes.BENCHMARK) },
-                onOpenUpdates = { navigateOnce(Routes.UPDATES) },
-                onCreateProfile = { tag ->
-                    val locale = java.util.Locale.getDefault().let { xendroid.compose.ui.library.FirstRun.guestLocale(it.language, it.country) }
-                    profiles.create(tag, locale.languageValue?.toIntOrNull() ?: 1, locale.countryValue?.toIntOrNull() ?: 103, null, activate = true)
-                },
-                assistantRequested = assistantRequested,
-                onAssistantHandled = { assistantRequested = false },
-            )
+                } else GameLibraryScreen(
+                    viewModel = vm,
+                    compressVm = compressVm,
+                    onOpenGame = { game, section -> navigateOnce(gameRoute(game, section)) },
+                    gameSettings = { titleId -> viewModel(key = "panel-settings-$titleId", factory = container.gameSettingsViewModelFactory(titleId)) },
+                    collectionsArea = collectionsArea,
+                    areaReset = areaReset,
+                    onAreaHandled = { areaReset = false },
+                    onOpenSettings = { navigateOnce(Routes.SETTINGS) },
+                    onOpenKeymap = { navigateOnce(Routes.KEYMAP) },
+                    onOpenAbout = { navigateOnce(Routes.ABOUT) },
+                    onOpenProfiles = { navigateOnce(Routes.PROFILES) },
+                    onOpenTouchControls = { navigateOnce(Routes.GAMEPAD_EDITOR) },
+                    onOpenPerGameSettings = { titleId, name, format, launchUri ->
+                        navigateOnce(
+                            "${Routes.PER_GAME_SETTINGS}/$titleId" +
+                                "?name=${Uri.encode(name)}" +
+                                "&format=${format.name}" +
+                                "&uri=${Uri.encode(launchUri)}"
+                        )
+                    },
+                    onOpenGamePatches = { titleId, name ->
+                        navigateOnce("${Routes.GAME_PATCHES}/$titleId?name=${Uri.encode(name)}")
+                    },
+                    onOpenContentManager = { titleId, name ->
+                        navigateOnce("${Routes.CONTENT_MANAGER}/$titleId?name=${Uri.encode(name)}")
+                    },
+                    onOpenSaves = { titleId, name ->
+                        navigateOnce("${Routes.SAVES}/$titleId?name=${Uri.encode(name)}")
+                    },
+                    onOpenDiagnostics = { titleId ->
+                        navigateOnce("${Routes.DIAGNOSTICS}?title=${titleId.orEmpty()}")
+                    },
+                    onOpenInstallContent = { navigateOnce("${Routes.CONTENT}?section=${xendroid.compose.ui.content.ContentSections.INSTALL}") },
+                    onInstallFromDisc = { path ->
+                        navigateOnce("${Routes.INSTALL_CONTENT}?src=" + Uri.encode(path))
+                    },
+                    onOpenPhoneController = { navigateOnce(Routes.PHONE_CONTROLLER) },
+                    onOpenControllerTest = { navigateOnce(Routes.CONTROLLER_TEST) },
+                    onOpenBenchmark = { navigateOnce(Routes.BENCHMARK) },
+                    onOpenUpdates = { navigateOnce(Routes.UPDATES) },
+                    onCreateProfile = { tag ->
+                        val locale = java.util.Locale.getDefault().let { xendroid.compose.ui.library.FirstRun.guestLocale(it.language, it.country) }
+                        profiles.create(tag, locale.languageValue?.toIntOrNull() ?: 1, locale.countryValue?.toIntOrNull() ?: 103, null, activate = true)
+                    },
+                    assistantRequested = assistantRequested,
+                    onAssistantHandled = {
+                        assistantRequested = false
+                        if (x360) assistantInLibrary = true
+                    },
+                    onAssistantClosed = {
+                        firstRunDone = true
+                        assistantInLibrary = false
+                    },
+                )
+            }
         }
         composable(
             "${Routes.GAME}?key={key}&section={section}",
@@ -280,22 +337,12 @@ fun AppNavHost(container: AppContainer) {
             val vm: PhoneControllerViewModel = viewModel()
             PhoneControllerScreen(vm = vm, onBack = entry.backOnce(nav))
         }
-        composable(Routes.SETTINGS) { entry ->
-            val vm: SettingsViewModel = viewModel(factory = container.settingsViewModelFactory())
-            val games = libraryGames(nav, entry, container)
-            val go: (String) -> Unit = { route -> if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) nav.navigate(route) }
-            SettingsScreen(vm = vm, onBack = entry.backOnce(nav), links = xendroid.compose.ui.settings.SettingsLinks(
-                onDrivers = { go(Routes.DRIVERS) },
-                onGameFolders = { go(Routes.GAME_FOLDERS) },
-                onGameSettings = { title -> games.byTitle[title]?.let { go(gameRoute(it, xendroid.compose.ui.game.GameSections.SETTINGS)) } },
-                onDiagnostics = { go("${Routes.DIAGNOSTICS}?title=") },
-                onCompare = { go(Routes.BENCHMARK) },
-                onControllerTest = { go(Routes.CONTROLLER_TEST) },
-                onAbout = { go(Routes.ABOUT) },
-                gameName = { games.byTitle[it]?.name },
-                gameArt = { title -> games.byTitle[title]?.let { games.art(it) } },
-            ))
-        }
+        composable(Routes.SETTINGS) { entry -> SettingsDestination(nav, entry, container, initialSection = null) }
+        // Settings opened at one section ("settings/app:ui"): the Xbox 360 dashboard's tiles.
+        composable(
+            "${Routes.SETTINGS}/{section}",
+            arguments = listOf(navArgument("section") { type = NavType.StringType }),
+        ) { entry -> SettingsDestination(nav, entry, container, initialSection = entry.arguments?.getString("section")) }
         composable(Routes.DRIVERS) { entry ->
             val vm: SettingsViewModel = viewModel(factory = container.settingsViewModelFactory())
             val games = libraryGames(nav, entry, container)
@@ -452,6 +499,26 @@ fun AppNavHost(container: AppContainer) {
         }
     }
     }
+    }
+}
+
+/** Settings, at its summary or at [initialSection]. */
+@Composable
+private fun SettingsDestination(nav: NavController, entry: NavBackStackEntry, container: AppContainer, initialSection: String?) {
+    val vm: SettingsViewModel = viewModel(factory = container.settingsViewModelFactory())
+    val games = libraryGames(nav, entry, container)
+    val go: (String) -> Unit = { route -> if (entry.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) nav.navigate(route) }
+    SettingsScreen(vm = vm, onBack = entry.backOnce(nav), links = xendroid.compose.ui.settings.SettingsLinks(
+        onDrivers = { go(Routes.DRIVERS) },
+        onGameFolders = { go(Routes.GAME_FOLDERS) },
+        onGameSettings = { title -> games.byTitle[title]?.let { go(gameRoute(it, xendroid.compose.ui.game.GameSections.SETTINGS)) } },
+        onDiagnostics = { go("${Routes.DIAGNOSTICS}?title=") },
+        onCompare = { go(Routes.BENCHMARK) },
+        onControllerTest = { go(Routes.CONTROLLER_TEST) },
+        onAbout = { go(Routes.ABOUT) },
+        gameName = { games.byTitle[it]?.name },
+        gameArt = { title -> games.byTitle[title]?.let { games.art(it) } },
+    ), initialSection = initialSection)
 }
 
 /** The library's games by Title ID (and their art), for screens that name games: Settings, Drivers. */

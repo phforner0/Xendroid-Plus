@@ -97,6 +97,7 @@ import xendroid.compose.ui.rumbleLabel
 import xendroid.compose.ui.settings.GlobalSettingsEditing
 import xendroid.compose.ui.settings.XdControllerSettingRow
 import xendroid.compose.ui.settings.XdSettingRow
+import xendroid.compose.ui.design.xdRound
 
 /** Where the Controls area's tools are. */
 class ControlsLinks(
@@ -314,7 +315,7 @@ private fun ColumnScope.Overview(
 @Composable
 private fun Slot(index: Int, pad: TestedDevice?, rumble: PadRumbleState, default: RumbleIntensity, modifier: Modifier) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = xdRound(12.dp)
     val touchP1 = pad == null && index == 0
     Column(
         modifier.clip(shape)
@@ -344,7 +345,7 @@ private class Tile(val icon: ImageVector, val title: String, val sub: String, va
 @Composable
 private fun TileBox(t: Tile, modifier: Modifier) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = xdRound(14.dp)
     Column(
         modifier.focusRing(shape).clip(shape).background(c.s1).clickable(role = Role.Button, onClick = t.onClick)
             .heightIn(min = 118.dp).padding(14.dp),
@@ -399,7 +400,7 @@ private fun Pads(devices: InputDevicesNow, rumble: PadRumbleState, default: Rumb
                     XdButton(stringResource(R.string.xd_pad_test), links.onTest, size = XdButtonSize.SM, icon = XdIcons.gamepad)
                     XdButton(stringResource(R.string.xd_pad_keymap), links.onKeymap,
                         kind = XdButtonKind.SECONDARY, size = XdButtonSize.SM, icon = XdIcons.keyboard)
-                    if (pad.canVibrate) XdButton(stringResource(R.string.ct_vibrate), { InputDevices.vibrate(pad.id, effective) },
+                    if (pad.canVibrate) XdButton(stringResource(R.string.ct_vibrate), { InputDevices.vibrate(context, pad.id, effective) },
                         kind = XdButtonKind.GHOST, size = XdButtonSize.SM, icon = XdIcons.vibrate, enabled = effective != RumbleIntensity.OFF)
                 }
             }

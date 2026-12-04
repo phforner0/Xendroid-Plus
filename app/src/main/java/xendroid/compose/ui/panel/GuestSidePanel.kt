@@ -36,6 +36,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import xendroid.compose.R
 import kotlin.math.roundToInt
+import xendroid.compose.ui.design.xdRound
+import xendroid.compose.ui.design.xdRoundCorners
 
 @Composable
 fun GuestSidePanel(
@@ -71,7 +73,7 @@ fun GuestSidePanel(
                     .fillMaxHeight()
                     .fillMaxWidth(0.45f),
 
-                drawerShape = RoundedCornerShape(
+                drawerShape = xdRoundCorners(
                     topEnd = 22.dp,
                     bottomEnd = 22.dp
                 ),
@@ -392,12 +394,12 @@ fun GuestSidePanel(
                     .fillMaxWidth(0.82f)
                     .background(
                         color = Color.Black.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(8.dp)
+                        shape = xdRound(8.dp)
                     )
                     .border(
                         width = 1.dp,
                         color = Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(8.dp)
+                        shape = xdRound(8.dp)
                     )
                     .padding(20.dp)
             ) {
@@ -411,7 +413,7 @@ fun GuestSidePanel(
                             .height(3.dp)
                             .background(
                                 color = Color(0xFF69B34C),
-                                shape = RoundedCornerShape(2.dp)
+                                shape = xdRound(2.dp)
                             )
                     )
 
@@ -513,12 +515,12 @@ fun GuestSidePanel(
                     .fillMaxWidth(0.82f)
                     .background(
                         color = Color.Black.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(8.dp)
+                        shape = xdRound(8.dp)
                     )
                     .border(
                         width = 1.dp,
                         color = Color.White.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(8.dp)
+                        shape = xdRound(8.dp)
                     )
                     .padding(20.dp)
             ) {
@@ -532,7 +534,7 @@ fun GuestSidePanel(
                             .height(3.dp)
                             .background(
                                 color = Color(0xFF69B34C),
-                                shape = RoundedCornerShape(2.dp)
+                                shape = xdRound(2.dp)
                             )
                     )
 
@@ -612,4 +614,4 @@ fun GuestSidePanel(
             }
         }
     }
-}
+}

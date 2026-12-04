@@ -92,6 +92,7 @@ import xendroid.compose.ui.profile.ProfileManagerViewModel.ListState
 import xendroid.compose.ui.profile.ProfileManagerViewModel.OpState
 import xendroid.compose.ui.profile.ProfileManagerViewModel.ProfileEntry
 import xendroid.compose.ui.settings.optionText
+import xendroid.compose.ui.design.xdRound
 
 // Top-level vals, so a hard cast on a key whose toml section moved would throw
 // during class init, before anything can catch it.
@@ -218,7 +219,7 @@ fun ProfilesScreen(
                 games.forEachIndexed { i, t ->
                     XdListRow(links.gameName(t.titleId) ?: t.titleId,
                         subtitle = Formatter.formatShortFileSize(context, t.bytes),
-                        lead = links.gameArt(t.titleId)?.let { art -> { AsyncImage(art, null, Modifier.width(34.dp).aspectRatio(0.75f).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Crop) } },
+                        lead = links.gameArt(t.titleId)?.let { art -> { AsyncImage(art, null, Modifier.width(34.dp).aspectRatio(0.75f).clip(xdRound(6.dp)), contentScale = ContentScale.Crop) } },
                         icon = XdIcons.save, divider = i < games.lastIndex) {
                         XdButton(stringResource(R.string.xd_open), { savesOf = null; links.onSaves(t.titleId) }, size = XdButtonSize.SM)
                     }
@@ -363,7 +364,7 @@ private fun ProfileCard(
     modifier: Modifier,
 ) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = xdRound(16.dp)
     Column(
         modifier.clip(shape).background(if (p.isActive) c.acc.copy(alpha = 0.07f).compositeOver(c.solid(c.s1)) else c.s1)
             .then(if (p.isActive) Modifier.border(1.dp, c.acc.copy(alpha = 0.35f), shape) else Modifier)
@@ -395,7 +396,7 @@ private fun ProfileCard(
 @Composable
 private fun NewProfileCard(onCreate: () -> Unit, modifier: Modifier) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(16.dp)
+    val shape = xdRound(16.dp)
     Column(
         modifier.heightIn(min = 170.dp).focusRing(shape).clip(shape).border(1.5.dp, c.line2, shape)
             .clickable(role = Role.Button, onClick = onCreate).padding(14.dp),
@@ -437,7 +438,7 @@ private fun ControllerProfiles(profiles: List<ProfileEntry>, slots: List<String?
 @Composable
 private fun BigTile(onClick: () -> Unit, on: Boolean, content: @Composable () -> Unit) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(18.dp)
+    val shape = xdRound(18.dp)
     Column(
         Modifier.width(160.dp).focusRing(shape).clip(shape).background(if (on) c.acc.copy(alpha = 0.12f) else c.s1)
             .clickable(role = Role.Button, onClick = onClick).padding(vertical = 18.dp, horizontal = 12.dp),
@@ -459,7 +460,7 @@ private fun Players(profiles: List<ProfileEntry>, slots: List<String?>, onPick: 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         row.forEach { n ->
                             val p = profiles.firstOrNull { it.xuid.equals(slots.getOrNull(n), ignoreCase = true) }
-                            val shape = RoundedCornerShape(14.dp)
+                            val shape = xdRound(14.dp)
                             Column(
                                 Modifier.weight(1f).clip(shape).then(if (p != null) Modifier.background(c.s1) else Modifier.border(1.dp, c.line2, shape))
                                     .padding(12.dp),
@@ -519,7 +520,7 @@ private fun Trash(trash: List<TrashedProfile>, onRestore: (TrashedProfile) -> Un
 @Composable
 internal fun ProfileChoice(p: ProfileEntry, line: String, selected: Boolean, onClick: () -> Unit) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = xdRound(12.dp)
     Row(
         Modifier.fillMaxWidth().focusRing(shape).clip(shape).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -557,8 +558,8 @@ private fun ProfileForm(
             when {
                 picked != null -> AsyncImage(picked, stringResource(R.string.pf_avatar), Modifier.size(64.dp).clip(CircleShape), contentScale = ContentScale.Crop)
                 initial != null -> ProfileAvatar(initial.xuid, gamertag.ifBlank { initial.gamertag }, initial.hasAvatar, 64.dp)
-                else -> Box(Modifier.size(64.dp).clip(CircleShape).background(c.s3), contentAlignment = Alignment.Center) {
-                    Icon(XdIcons.user, null, Modifier.size(30.dp), tint = c.fg2)
+                else -> Box(Modifier.size(64.dp).clip(CircleShape).background(Xd.colors.s3), contentAlignment = Alignment.Center) {
+                    Icon(XdIcons.user, null, Modifier.size(30.dp), tint = Xd.colors.fg2)
                 }
             }
             XdButton(stringResource(R.string.pf_pick_avatar), {
@@ -566,7 +567,7 @@ private fun ProfileForm(
             }, kind = XdButtonKind.GHOST, size = XdButtonSize.SM, icon = XdIcons.image)
         }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(stringResource(R.string.pf_gamertag), style = XdText.labelSm, color = c.fg2)
+            Text(stringResource(R.string.pf_gamertag), style = XdText.labelSm, color = Xd.colors.fg2)
             XdTextInput(gamertag, { if (it.length <= 15) gamertag = it }, Modifier.fillMaxWidth(), placeholder = "XenPlayer", mono = false, width = 640.dp)
             if (gamertag.isNotEmpty() && !valid) XdNote(stringResource(R.string.pf_gamertag_rule), tone = NoteTone.ERROR, icon = XdIcons.warn)
         }

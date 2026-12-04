@@ -52,6 +52,7 @@ import xendroid.compose.ui.design.XdSingleScreen
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.XdTextInput
 import xendroid.compose.ui.design.focusRing
+import xendroid.compose.ui.design.xdRound
 
 /**
  * Lote 6: the app's own folder browser (java.io.File; the SAF picker is refused by some ROMs),
@@ -82,7 +83,6 @@ fun FolderBrowserScreen(
     hint: String? = null,
 ) {
     val context = LocalContext.current
-    val c = Xd.colors
     val roots = rememberStorageRoots()
     var current by remember { mutableStateOf(start?.takeIf { it.isDirectory } ?: roots.first().dir) }
     val root = roots.filter { current.absolutePath.startsWith(it.dir.absolutePath) }.maxByOrNull { it.dir.absolutePath.length } ?: roots.first()
@@ -112,6 +112,8 @@ fun FolderBrowserScreen(
     XdSingleScreen(title = title ?: stringResource(if (picksFile) R.string.xd_br_title_file else R.string.fr_choose_folder),
         subtitle = hint ?: stringResource(if (picksFile) R.string.xd_br_pick_note else R.string.xd_br_folder_note),
         onBack = onCancel, headIcon = XdIcons.folder, scroll = false, showNav = false) {
+        // Read here, inside the panel: outside it these are the backdrop's tokens (white words, a dark list).
+        val c = Xd.colors
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (roots.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 roots.forEach { r -> XdChip(r.label, r == root, { current = r.dir }, icon = if (r.removable) XdIcons.sd else XdIcons.phone) }
@@ -119,13 +121,13 @@ fun FolderBrowserScreen(
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 crumbs.forEachIndexed { i, (name, dir) ->
                     if (i > 0) Icon(XdIcons.chevR, null, Modifier.size(14.dp), tint = c.fg3)
-                    val shape = RoundedCornerShape(8.dp)
+                    val shape = xdRound(8.dp)
                     Text(name, style = XdText.labelSm, color = if (i == crumbs.lastIndex) c.fg else c.fg2, maxLines = 1,
                         modifier = Modifier.focusRing(shape).clip(shape).clickable(role = Role.Button) { current = dir }
                             .padding(horizontal = 8.dp, vertical = 6.dp))
                 }
             }
-            LazyColumn(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(c.s1)) {
+            LazyColumn(Modifier.weight(1f).fillMaxWidth().clip(xdRound(16.dp)).background(c.s1)) {
                 if (!atRoot) item(key = "..") { BrowserRow(XdIcons.back, stringResource(R.string.browse_up), null, divider = true) { goUp() } }
                 items(subDirs, key = { it.absolutePath }) { dir ->
                     val count = folderGameCount(dir)
@@ -169,7 +171,6 @@ fun FolderBrowserScreen(
 /** Round 2: names a new folder inside [parent] and makes it; [onMade] opens it. */
 @Composable
 private fun NewFolderSheet(parent: File, onDismiss: () -> Unit, onMade: (File) -> Unit) {
-    val c = Xd.colors
     var name by remember { mutableStateOf("") }
     var problem by remember { mutableStateOf<Int?>(null) }
     val create = {
@@ -189,7 +190,7 @@ private fun NewFolderSheet(parent: File, onDismiss: () -> Unit, onMade: (File) -
             enabled = name.isNotBlank())
     }) {
         XdTextInput(name, { name = it; problem = null }, placeholder = stringResource(R.string.xd_br_new_folder_name), width = 320.dp)
-        problem?.let { Text(stringResource(it), style = XdText.note, color = c.errText) }
+        problem?.let { Text(stringResource(it), style = XdText.note, color = Xd.colors.errText) }
     }
 }
 
@@ -198,7 +199,7 @@ private fun BrowserRow(icon: ImageVector, name: String, detail: String? = null, 
     val c = Xd.colors
     Column {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = if (c.controller) 54.dp else 48.dp).focusRing(RoundedCornerShape(10.dp))
+            Modifier.fillMaxWidth().heightIn(min = if (c.controller) 54.dp else 48.dp).focusRing(xdRound(10.dp))
                 .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 16.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {

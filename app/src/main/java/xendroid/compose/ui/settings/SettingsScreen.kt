@@ -80,11 +80,18 @@ class SettingsLinks(
     val gameArt: (String) -> Any? = { null },
 )
 
-private object Ids {
-    const val SUMMARY = "resumo"
-    const val UI = "app:ui"
+/** Sections other screens open Settings at ("${xendroid.compose.ui.Routes.SETTINGS}/<id>"): the Xbox 360 dashboard's tiles. */
+object SettingsSectionIds {
+    const val INTERFACE = "app:ui"
     const val LANGUAGE = "app:lang"
     const val DATA = "app:data"
+}
+
+private object Ids {
+    const val SUMMARY = "resumo"
+    const val UI = SettingsSectionIds.INTERFACE
+    const val LANGUAGE = SettingsSectionIds.LANGUAGE
+    const val DATA = SettingsSectionIds.DATA
     const val UPDATES = "app:upd"
     const val COMMUNITY = "app:comm"
     const val DIAGNOSTICS = "app:diag"
@@ -171,6 +178,11 @@ fun SettingsScreen(vm: SettingsViewModel, onBack: () -> Unit, links: SettingsLin
             lead = stringResource(R.string.xd_set_interface_lead)) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 InputModeOption()
+                X360SoundsOption()
+                X360StartupVideoOption()
+                X360SoundPackOption()
+                X360BackgroundOption()
+                X360BackupOption()
                 SettingLevelOption(panel.level) { panel.level = it }
                 MenuButtonsOption()
                 SessionAdviceOption()

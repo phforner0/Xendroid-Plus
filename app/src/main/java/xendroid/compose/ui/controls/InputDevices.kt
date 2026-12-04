@@ -20,6 +20,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.edit
 import xendroid.compose.R
+import xendroid.compose.gamepad.PadMotors
 import xendroid.compose.gamepad.RumbleIntensity
 import xendroid.compose.gamepad.RumbleSettings
 import xendroid.compose.gamepad.TestedDevice
@@ -45,15 +46,13 @@ object InputDevices {
             context.getString(R.string.ct_src_dpad).takeIf { sources and InputDevice.SOURCE_DPAD == InputDevice.SOURCE_DPAD },
             context.getString(R.string.ct_src_keyboard).takeIf { sources and InputDevice.SOURCE_KEYBOARD == InputDevice.SOURCE_KEYBOARD },
         )
-        val vibrates = runCatching {
-            if (Build.VERSION.SDK_INT >= 31) device.vibratorManager.vibratorIds.isNotEmpty()
-            else @Suppress("DEPRECATION") device.vibrator.hasVibrator()
-        }.getOrDefault(false)
+        // Its own motor, or the handheld's for a pad built into it (see PadMotors).
+        val vibrates = runCatching { PadMotors.vibratorOf(context, device) != null }.getOrDefault(false)
         val gyro = Build.VERSION.SDK_INT >= 31 && runCatching { device.sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE) != null }.getOrDefault(false)
         return TestedDevice(
             device.id,
             device.name.orEmpty(),
-            device.descriptor ?: "device:${device.id}",
+            PadMotors.keyOf(device),
             device.vendorId,
             device.productId,
             names,
@@ -78,15 +77,12 @@ object InputDevices {
     }
 
     /** A short pulse at the controller's intensity, only because the player asked for it. */
-    fun vibrate(id: Int, intensity: RumbleIntensity) {
+    fun vibrate(context: Context, id: Int, intensity: RumbleIntensity) {
         val device = InputDevice.getDevice(id) ?: return
         val amplitude = rumbleAmplitude(0xFFFFL, intensity)
         if (amplitude == 0) return
         val effect = VibrationEffect.createOneShot(300, amplitude)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= 31) device.vibratorManager.defaultVibrator.vibrate(effect)
-            else @Suppress("DEPRECATION") device.vibrator.vibrate(effect)
-        }
+        runCatching { PadMotors.vibratorOf(context, device)?.vibrate(effect) }
     }
 }
 

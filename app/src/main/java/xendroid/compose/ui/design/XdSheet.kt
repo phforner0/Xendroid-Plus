@@ -41,8 +41,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -60,7 +64,6 @@ import kotlinx.coroutines.delay
  * The app's modal sheet: from the bottom in portrait, centred in landscape, on a dark scrim.
  * [title] and [subtitle] head it; [actions] (buttons, right-aligned) close it.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun XdSheet(
     onDismiss: () -> Unit,
@@ -80,62 +83,89 @@ fun XdSheet(
             dismissOnBackPress = dismissible, dismissOnClickOutside = dismissible,
         ),
     ) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
-        XdDialogEdgeToEdge()
-        val c = Xd.colors
-        // Round 2: with a controller the sheet's first control has the focus as it opens, so A
-        // works at once (nothing had it, and the first press only woke the focus up). A sheet
-        // that gives the focus itself (the key capture) keeps it.
-        val focus = androidx.compose.ui.platform.LocalFocusManager.current
-        val inside = androidx.compose.runtime.remember { java.util.concurrent.atomic.AtomicBoolean(false) }
-        if (c.controller) androidx.compose.runtime.LaunchedEffect(Unit) {
-            androidx.compose.runtime.withFrameNanos { }
-            androidx.compose.runtime.withFrameNanos { }
-            if (!inside.get()) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
-        }
-        BoxWithConstraints(
-            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.58f)).tapOnly { if (dismissible) onDismiss() },
+        // The Xbox 360 Experience: every sheet in the panels' light tokens, wherever it opens
+        // from (the dark dashboard, a settings panel's white list or its grey side).
+        XdMetroPanelColors { XdSheetBody(onDismiss, title, modifier, subtitle, wide, dismissible, closeButton, actions, content) }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun XdSheetBody(
+    onDismiss: () -> Unit,
+    title: String?,
+    modifier: Modifier,
+    subtitle: String?,
+    wide: Boolean,
+    dismissible: Boolean,
+    closeButton: Boolean,
+    actions: (@Composable RowScope.() -> Unit)?,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
+    XdDialogEdgeToEdge()
+    val c = Xd.colors
+    // Round 2: with a controller the sheet's first control has the focus as it opens, so A
+    // works at once (nothing had it, and the first press only woke the focus up). A sheet
+    // that gives the focus itself (the key capture) keeps it.
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val inside = androidx.compose.runtime.remember { java.util.concurrent.atomic.AtomicBoolean(false) }
+    if (c.controller) androidx.compose.runtime.LaunchedEffect(Unit) {
+        androidx.compose.runtime.withFrameNanos { }
+        androidx.compose.runtime.withFrameNanos { }
+        if (!inside.get()) focus.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
+    }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.58f)).tapOnly { if (dismissible) onDismiss() },
+    ) {
+        val landscape = maxWidth > maxHeight
+        val maxW = if (wide) 660.dp else 560.dp
+        val shape = if (landscape) xdRound(20.dp) else xdRoundCorners(topStart = 22.dp, topEnd = 22.dp)
+        // The Xbox 360 Experience: a band across the whole screen, as the 2012 dashboard's
+        // messages were, the sheet's content in the middle of it.
+        val metro = XdSkin.x360
+        val sheetColor = c.solid(c.sheet)
+        Column(
+            modifier
+                .align(if (landscape || metro) Alignment.Center else Alignment.BottomCenter)
+                .then(if (landscape && !metro) Modifier.padding(horizontal = 24.dp) else Modifier)
+                .widthIn(max = maxW)
+                .fillMaxWidth()
+                .heightIn(max = maxHeight * if (landscape || metro) 0.92f else 0.9f)
+                .then(if (metro) Modifier.drawBehind {
+                    // The band runs past the sheet to both edges of the screen.
+                    val reach = 4000f
+                    drawRect(sheetColor, topLeft = Offset(-reach, 0f), size = Size(size.width + 2 * reach, size.height))
+                } else Modifier)
+                .clip(shape)
+                .background(c.solid(c.sheet))
+                .then(if (metro) Modifier else Modifier.border(1.dp, Color.White.copy(alpha = 0.06f), shape))
+                .tapOnly {}
+                .onFocusChanged { inside.set(it.hasFocus) }
+                // By touch nothing takes the focus as the sheet opens (the screen is in touch
+                // mode, where Android gives no first focus), so no text field raises the
+                // keyboard; a controller, out of touch mode, can always move in.
+                .then(if (landscape || metro) Modifier else Modifier.navigationBarsPadding())
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            val landscape = maxWidth > maxHeight
-            val maxW = if (wide) 660.dp else 560.dp
-            val shape = if (landscape) RoundedCornerShape(20.dp) else RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
-            Column(
-                modifier
-                    .align(if (landscape) Alignment.Center else Alignment.BottomCenter)
-                    .then(if (landscape) Modifier.padding(horizontal = 24.dp) else Modifier)
-                    .widthIn(max = maxW)
-                    .fillMaxWidth()
-                    .heightIn(max = maxHeight * if (landscape) 0.92f else 0.9f)
-                    .clip(shape)
-                    .background(c.solid(c.sheet))
-                    .border(1.dp, Color.White.copy(alpha = 0.06f), shape)
-                    .tapOnly {}
-                    .onFocusChanged { inside.set(it.hasFocus) }
-                    // By touch nothing takes the focus as the sheet opens (the screen is in touch
-                    // mode, where Android gives no first focus), so no text field raises the
-                    // keyboard; a controller, out of touch mode, can always move in.
-                    .then(if (landscape) Modifier else Modifier.navigationBarsPadding())
-                    .imePadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (title != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(title, style = XdText.sheetTitle, color = c.fg, modifier = Modifier.weight(1f))
-                        // With a controller, B closes: the X would only be the first stop of the focus
-                        // (nearest the top, it took a controller's first press in the touch layout too).
-                        if (closeButton && dismissible && !c.controller) {
-                            XdIconButton(XdIcons.x, null, onDismiss, Modifier.focusProperties { canFocus = false })
-                        }
+            if (title != null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(title, style = XdText.sheetTitle, color = c.fg, modifier = Modifier.weight(1f))
+                    // With a controller, B closes: the X would only be the first stop of the focus
+                    // (nearest the top, it took a controller's first press in the touch layout too).
+                    if (closeButton && dismissible && !c.controller) {
+                        XdIconButton(XdIcons.x, null, onDismiss, Modifier.focusProperties { canFocus = false })
                     }
-                    if (subtitle != null) Text(subtitle, style = XdText.note, color = c.fg3, modifier = Modifier.padding(top = 0.dp))
                 }
-                content()
-                if (actions != null) {
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)) { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions) }
-                }
+                if (subtitle != null) Text(subtitle, style = XdText.note, color = c.fg3, modifier = Modifier.padding(top = 0.dp))
+            }
+            content()
+            if (actions != null) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) { Row(horizontalArrangement = Arrangement.spacedBy(8.dp), content = actions) }
             }
         }
     }
@@ -184,7 +214,9 @@ fun XdSheetOption(
 ) {
     val c = Xd.colors
     Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.s1).padding(horizontal = 12.dp, vertical = 10.dp),
+        modifier.fillMaxWidth()
+            .then(if (XdSkin.x360) Modifier.shadow(2.dp, androidx.compose.ui.graphics.RectangleShape) else Modifier)
+            .clip(xdRound(12.dp)).background(c.s1).padding(horizontal = 12.dp, vertical = if (XdSkin.x360) 6.dp else 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Column(Modifier.weight(1f)) {
@@ -207,7 +239,7 @@ fun XdMenuItem(
     tint: Color? = null,
 ) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(12.dp)
+    val shape = xdRound(12.dp)
     Row(
         modifier.fillMaxWidth().focusRing(shape).clip(shape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -254,8 +286,8 @@ fun XdToastHost(state: XdToastState, modifier: Modifier = Modifier) {
         AnimatedVisibility(toast != null, enter = fadeIn() + slideInVertically { it / 3 }, exit = fadeOut() + slideOutVertically { it / 3 }) {
             val t = toast ?: return@AnimatedVisibility
             Row(
-                Modifier.padding(horizontal = 16.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xF7161C19))
-                    .border(1.dp, Color.White.copy(alpha = 0.08f), RoundedCornerShape(12.dp))
+                Modifier.padding(horizontal = 16.dp).clip(xdRound(12.dp)).background(Color(0xF7161C19))
+                    .border(1.dp, Color.White.copy(alpha = 0.08f), xdRound(12.dp))
                     .padding(start = 16.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -263,7 +295,7 @@ fun XdToastHost(state: XdToastState, modifier: Modifier = Modifier) {
                     modifier = Modifier.weight(1f, fill = false))
                 if (t.action != null) Text(
                     t.action, style = XdText.labelSm.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), color = c.acc,
-                    modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { t.onAction?.invoke(); state.dismiss() }.padding(horizontal = 6.dp, vertical = 4.dp),
+                    modifier = Modifier.clip(xdRound(6.dp)).clickable { t.onAction?.invoke(); state.dismiss() }.padding(horizontal = 6.dp, vertical = 4.dp),
                 )
             }
         }

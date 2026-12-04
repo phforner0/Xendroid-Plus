@@ -85,6 +85,7 @@ import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.GameCover
 import xendroid.compose.ui.design.rememberCoverColors
 import kotlin.math.abs
+import xendroid.compose.ui.design.xdRound
 
 /** The controller tabs: recents, favourites, everything, then each collection. */
 fun controllerTabs(data: LibraryData): List<LibraryFilter> =
@@ -213,7 +214,7 @@ fun LibraryController(
 private fun Blade(text: String, selected: Boolean, onClick: () -> Unit) {
     val c = Xd.colors
     Box(
-        Modifier.height(34.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Tab, onClick = onClick)
+        Modifier.height(34.dp).clip(xdRound(8.dp)).clickable(role = Role.Tab, onClick = onClick)
             .semantics { this.selected = selected }
             .drawWithContent {
                 drawContent()
@@ -290,8 +291,8 @@ private fun Carousel(
                         scaleX = scale; scaleY = scale
                         alpha = 1f - 0.5f * distance
                     }
-                    .clip(RoundedCornerShape(14.dp))
-                    .then(if (on) Modifier.border(if (focused) 3.dp else 3.dp, if (focused) c.fg else c.acc, RoundedCornerShape(14.dp)) else Modifier)
+                    .clip(xdRound(14.dp))
+                    .then(if (on) Modifier.border(if (focused) 3.dp else 3.dp, if (focused) c.fg else c.acc, xdRound(14.dp)) else Modifier)
                     .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
                         if (on) onOpen(g) else onIndex(i)
                     },
@@ -359,7 +360,7 @@ private fun SearchSheet(data: LibraryData, artOf: (Game) -> CoverArt, onDismiss:
             contentPadding = PaddingValues(0.dp), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             items(shown, key = { it.stableId }) { g ->
                 val art = artOf(g)
-                Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable { onPick(g) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(Modifier.clip(xdRound(8.dp)).clickable { onPick(g) }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     GameCover(art.model, g.name, art.smart, favorite = data.favorite(g))
                     Text(g.name, style = XdText.tiny.copy(fontSize = 11.5.sp), color = Xd.colors.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }

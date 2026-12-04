@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -75,6 +76,23 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/**
+ * Called when focus steps onto an element of one of the screens that the Xbox 360 Experience's tiles open,
+ * for the move sound of settings. Null (silent) everywhere else.
+ */
+val LocalFocusMove = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** The settings move sound each time this element takes focus (the screens' own sounds are in [LocalFocusMove]). */
+fun Modifier.focusMoveSound(): Modifier = composed {
+    val move = LocalFocusMove.current
+    var had by remember { mutableStateOf(false) }
+    onFocusChanged {
+        val now = it.isFocused || it.hasFocus
+        if (now && !had) move?.invoke()
+        had = now
+    }
+}
+
 /** A 2 dp ring in the accent while the element has key/controller focus (never on touch). */
 fun Modifier.focusRing(shape: Shape, color: Color? = null, width: Dp = 2.dp): Modifier = composed {
     var focused by remember { mutableStateOf(false) }
@@ -82,6 +100,7 @@ fun Modifier.focusRing(shape: Shape, color: Color? = null, width: Dp = 2.dp): Mo
     val w = if (Xd.controller) width + 1.dp else width
     this
         .onFocusChanged { focused = it.isFocused || it.hasFocus }
+        .focusMoveSound()
         .then(if (focused) Modifier.border(w, ring, shape) else Modifier)
 }
 
@@ -218,7 +237,7 @@ fun <T> XdSegmented(
     val c = Xd.colors
     Row(
         modifier
-            .clip(RoundedCornerShape(11.dp))
+            .clip(xdRound(11.dp))
             .background(c.s2)
             .padding(3.dp)
             .alpha(if (enabled) 1f else 0.4f),
@@ -226,7 +245,7 @@ fun <T> XdSegmented(
     ) {
         options.forEachIndexed { i, (value, label) ->
             val on = value == selected
-            val shape = RoundedCornerShape(8.dp)
+            val shape = xdRound(8.dp)
             Box(
                 Modifier
                     .focusRing(shape)
@@ -295,7 +314,7 @@ fun XdSearchField(
 ) {
     val c = Xd.colors
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(12.dp)
+    val shape = xdRound(12.dp)
     Row(
         modifier
             .height(height)
@@ -338,7 +357,7 @@ fun XdTextInput(
 ) {
     val c = Xd.colors
     var focused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = xdRound(10.dp)
     val style = if (mono) XdText.mono.copy(fontSize = 13.sp) else XdText.body
     Box(
         modifier
@@ -422,7 +441,7 @@ fun <T> XdSelect(
     val c = Xd.colors
     var open by remember { mutableStateOf(false) }
     val label = options.firstOrNull { it.first == selected }?.second ?: placeholder ?: selected?.toString().orEmpty()
-    val shape = RoundedCornerShape(10.dp)
+    val shape = xdRound(10.dp)
     Box(modifier) {
         Row(
             Modifier
@@ -467,7 +486,7 @@ fun XdStepper(
 ) {
     val c = Xd.colors
     Row(
-        modifier.clip(RoundedCornerShape(10.dp)).background(c.s3).padding(2.dp).alpha(if (enabled) 1f else 0.4f),
+        modifier.clip(xdRound(10.dp)).background(c.s3).padding(2.dp).alpha(if (enabled) 1f else 0.4f),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -481,7 +500,7 @@ fun XdStepper(
 @Composable
 private fun StepArrow(icon: ImageVector, enabled: Boolean, onClick: () -> Unit) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(8.dp)
+    val shape = xdRound(8.dp)
     Box(
         Modifier.focusRing(shape).size(30.dp).clip(shape).clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .alpha(if (enabled) 1f else 0.35f),
@@ -538,7 +557,7 @@ fun XdChipSeparator() {
 @Composable
 fun XdLink(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, style: TextStyle = XdText.labelSm) {
     val c = Xd.colors
-    val shape = RoundedCornerShape(6.dp)
+    val shape = xdRound(6.dp)
     Text(
         text, style = style, color = c.acc,
         modifier = modifier.focusRing(shape).clip(shape).clickable(role = Role.Button, onClick = onClick).padding(vertical = 2.dp),
@@ -552,4 +571,8 @@ fun WithContentColor(color: Color, content: @Composable () -> Unit) =
 
 /** Minimum height of a list row: larger touch targets in controller mode. */
 @Composable
-fun rowMinHeight(): Dp = if (Xd.controller) 54.dp else 44.dp
+fun rowMinHeight(): Dp = when {
+    XdSkin.x360 -> if (Xd.controller) 40.dp else 36.dp
+    Xd.controller -> 54.dp
+    else -> 44.dp
+}

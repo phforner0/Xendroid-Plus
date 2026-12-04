@@ -92,6 +92,7 @@ import xendroid.compose.ui.ingame.InGameAction
 import xendroid.compose.ui.ingame.InGameMenu
 import xendroid.compose.ui.ingame.InGameMenuEdge
 import xendroid.compose.ui.ingame.InGameMenuModel
+import xendroid.compose.ui.ingame.rememberInGameMenuSlide
 import xendroid.compose.ui.ingame.MenuValue
 import xendroid.compose.ui.ingame.RowKind
 import xendroid.compose.ui.ingame.InGameMenuState
@@ -337,11 +338,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         rumbleAmplitudes.clear()
     }
 
+    /** The motor of a controller: its own, or (a pad built into the handheld) the handheld's. */
     private fun controllerVibrator(deviceId: Int): Vibrator? = runCatching {
         val device = InputDevice.getDevice(deviceId) ?: return@runCatching null
-        val vibrator = if (Build.VERSION.SDK_INT >= 31) device.vibratorManager.defaultVibrator
-        else @Suppress("DEPRECATION") device.vibrator
-        vibrator.takeIf { it.hasVibrator() }
+        xendroid.compose.gamepad.PadMotors.vibratorOf(this, device)
     }.getOrNull()
     private val thermalListener = android.os.PowerManager.OnThermalStatusChangedListener { noteThermal(it) }
     private val inputDeviceListener = object : android.hardware.input.InputManager.InputDeviceListener {
@@ -648,6 +648,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         uiScale = xendroid.compose.ui.theme.UiScaleStore.read(this)
+        // The in-game menu takes the Xbox 360 Experience's look too; read once per game process.
+        xendroid.compose.ui.design.XdSkin.x360 = xendroid.compose.ui.x360.X360ExperienceStore.enabled(this)
         // L02: the interface mode chosen in the library; read once per game process.
         menuState.value = menuState.value.copy(
             developer = xendroid.compose.settings.UiModeStore.read(this) == xendroid.compose.settings.UiMode.DEVELOPER)
@@ -2057,6 +2059,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     Modifier.fillMaxSize(),
                             )
 
+                            // The in-game menu slides in and out: it stays on screen while it slides away.
+                            val menuSlide = rememberInGameMenuSlide(menuState.value.open)
                             if (editorOpen.value) {
                                 xendroidTheme(mode = hostMode) { GamepadEditorScreen(
                                     controller = gamepad,
@@ -2084,12 +2088,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         }
                                     }
                                 }
-                            } else if (menuState.value.open) {
+                            } else if (menuSlide.shown(menuState.value.open)) {
                                 xendroidTheme(scale = uiScale, mode = hostMode) {
                                     // Round 2: the menu's values from this activity's state ([menuModel]).
                                     LaunchedEffect(cfg.globals.style) { controlStyle.value = xendroid.compose.gamepad.ControlStyle.parse(cfg.globals.style) }
                                     InGameMenu(
-                                        state = menuState.value,
+                                        state = menuSlide.held(menuState.value),
                                         model = menuModel(cfg),
                                         onPage = { page -> menuState.value = menuState.value.copy(page = page, chip = 0) },
                                         onSelect = { index -> menuState.value = menuState.value.select(index) },
@@ -2100,6 +2104,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         onSetDone = ::finishMenuValue,
                                         onLogChoice = ::chooseLogSession,
                                         onQuitChoice = ::chooseMenuQuit,
+                                        slide = { menuSlide.progress.value },
                                     )
                                 }
                             } else if (
