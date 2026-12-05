@@ -91,6 +91,22 @@ DEFINE_bool(
     "on contention/validation edge cases or when hle_census is enabled.",
     "CPU");
 
+DEFINE_bool(
+    a64_dynamic_return_site_helper, true,
+    "Handle dynamic branches to cached return sites via an inline AArch64 "
+    "helper instead of a host ResolveCachedReturnSite call. Enabled by default "
+    "after Wave 7 Onda 2 ABBA validation. Overridable on Android via "
+    "debug.xendroid.a64_dyn_ret_helper=0|1.",
+    "a64");
+
+DEFINE_bool(
+    a64_tail_branch_no_stackpoint, true,
+    "Omit stackpoint push/pop in functions whose only calls are tail branches "
+    "when dynamic code is disabled. Enabled by default after Wave 7 Onda 3 "
+    "deterministic XSAV ABBA validation. Overridable on Android via "
+    "debug.xendroid.a64_tail_no_sp=0|1.",
+    "a64");
+
 namespace xe {
 namespace cpu {
 namespace backend {
@@ -112,12 +128,15 @@ extern uint64_t ResolveDynamicTailCall(void* raw_context,
 
 static uint64_t UndefinedCallExtern(void* raw_context, uint64_t function_ptr) {
   auto function = reinterpret_cast<Function*>(function_ptr);
-  XELOGE("undefined extern call to {:08X} {}", function->address(),
-         function->name());
+  if (function->MarkUndefinedExternLogged()) {
+    XELOGE("undefined extern call to {:08X} {} (further calls suppressed)",
+           function->address(), function->name());
+  }
   return 0;
 }
 
-static bool MakesCall(const hir::HIRBuilder* builder) {
+static bool MakesCall(const hir::HIRBuilder* builder,
+                      bool omit_tail_branches = false) {
   for (const auto* block = builder->first_block(); block; block = block->next) {
     for (const auto* instr = block->instr_head; instr; instr = instr->next) {
       switch (instr->GetOpcodeNum()) {
@@ -125,6 +144,13 @@ static bool MakesCall(const hir::HIRBuilder* builder) {
         case hir::OPCODE_CALL_TRUE:
         case hir::OPCODE_CALL_INDIRECT:
         case hir::OPCODE_CALL_INDIRECT_TRUE:
+          // A tail branch hands its frame over, so nothing returns into it.
+          // With dynamic code enabled it can still resolve to a live frame's
+          // return site or drop the calling frame, which needs a stackpoint.
+          if (omit_tail_branches && (instr->flags & hir::CALL_TAIL) != 0) {
+            break;
+          }
+          return true;
         case hir::OPCODE_CALL_EXTERN:
         case hir::OPCODE_TRAP:
         case hir::OPCODE_TRAP_TRUE:
@@ -234,7 +260,9 @@ bool A64Emitter::Emit(GuestFunction* function, hir::HIRBuilder* builder,
           low_addr_summary.r13_requires_negative_headroom;
     }
   }
-  uses_stackpoints_ = MakesCall(builder);
+  const bool omit_tail_branches = cvars::a64_tail_branch_no_stackpoint &&
+                                  !processor()->dynamic_code_enabled();
+  uses_stackpoints_ = MakesCall(builder, omit_tail_branches);
 
   EmitFunctionInfo func_info = {};
   bool emitted = false;
@@ -743,6 +771,7 @@ bool A64Emitter::Emit(hir::HIRBuilder* builder, size_t stack_size,
     add(sp, sp, x17, UXTX);
   }
   ret();
+  tail_code_offset_ = getSize();
 
   // ========================================================================
   // TAIL CODE
@@ -1429,7 +1458,8 @@ void A64Emitter::CallIndirect(const hir::Instr* instr, int reg_index) {
       const bool tail_call = (instr->flags & hir::CALL_TAIL) != 0;
       const bool possible_return =
           tail_call && (instr->flags & hir::CALL_POSSIBLE_RETURN) &&
-          cvars::a64_enable_host_guest_stack_synchronization;
+          cvars::a64_enable_host_guest_stack_synchronization &&
+          uses_stackpoints_;
       Label& resolve_natively = AddToTail(
           [target_ready, tail_call, possible_return](A64Emitter& e, Label&) {
             if (possible_return) {
@@ -1888,6 +1918,8 @@ bool A64Emitter::TryEmitInlineHleSync(const GuestFunction* extern_function,
 
 void A64Emitter::EmitDynamicCallLookup(bool tail, bool direct) {
   const bool direct_call = direct && !tail;
+  // Only a tail branch from a function with a stackpoint pops one after this.
+  const bool tail_pops_stackpoint = tail && uses_stackpoints_;
   Label miss;
   Label done;
   Label check_kind;
@@ -1898,7 +1930,9 @@ void A64Emitter::EmitDynamicCallLookup(bool tail, bool direct) {
   lsr(w15, w16, 2);
   eor(w15, w15, w16, LSR, 14);
   and_(w15, w15, kA64DynamicCallCacheSize - 1);
-  add(x14, x14, w15, UXTW, 4);
+  static_assert(sizeof(A64DynamicCallCacheEntry) == 24);
+  add(w15, w15, w15, LSL, 1);
+  add(x14, x14, w15, UXTW, 3);
   ldr(w15, ptr(x14, static_cast<uint32_t>(
                         offsetof(A64DynamicCallCacheEntry, guest_address))));
   cmp(w15, w16);
@@ -1918,9 +1952,20 @@ void A64Emitter::EmitDynamicCallLookup(bool tail, bool direct) {
     L(check_kind);
     cmp(w15, uint32_t(kA64DynamicCallReturnSite));
     b(NE, miss);
+    // The helper answers the usual cases itself and leaves the rest, and w16,
+    // to the host call.
+    if (cvars::a64_dynamic_return_site_helper &&
+        cvars::a64_enable_host_guest_stack_synchronization) {
+      mov(w17, tail_pops_stackpoint ? 1 : 0);
+      ldr(x9, BackendCtxPtr(offsetof(A64BackendContext,
+                                     dynamic_return_site_helper_address)));
+      blr(x9);
+      cbnz(x9, done);
+    }
     mov(w1, w16);
-    CallNativeSafe(reinterpret_cast<void*>(tail ? ResolveCachedReturnSiteTail
-                                                : ResolveCachedReturnSiteCall));
+    CallNativeSafe(reinterpret_cast<void*>(tail_pops_stackpoint
+                                               ? ResolveCachedReturnSiteTail
+                                               : ResolveCachedReturnSiteCall));
     mov(x9, x0);
     b(done);
   }
@@ -1929,8 +1974,9 @@ void A64Emitter::EmitDynamicCallLookup(bool tail, bool direct) {
   // The host call can clobber x16, so hand the address over as its argument.
   mov(w1, w16);
   CallNativeSafe(reinterpret_cast<void*>(direct_call ? ResolveDirectDynamicCall
-                                         : tail      ? ResolveDynamicTailCall
-                                                     : ResolveDynamicCall));
+                                         : tail_pops_stackpoint
+                                             ? ResolveDynamicTailCall
+                                             : ResolveDynamicCall));
   mov(x9, x0);
 
   L(done);

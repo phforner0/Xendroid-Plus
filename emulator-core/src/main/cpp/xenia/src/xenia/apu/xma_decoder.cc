@@ -24,6 +24,8 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <vector>
+#include "xenia/base/byte_stream.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/profiling.h"
@@ -192,14 +194,18 @@ X_STATUS XmaDecoder::Setup(kernel::KernelState* kernel_state) {
   register_file_[XmaRegister::NextContextIndex] = 1;
   context_bitmap_.Resize(kContextCount);
 
+  const bool use_dedicated = cvars::use_dedicated_xma_thread;
   worker_running_ = true;
   work_event_ = xe::threading::Event::CreateAutoResetEvent(false);
   assert_not_null(work_event_);
+  // Arm pause coordinator BEFORE spawning worker_thread_ so an early Pause()
+  // never races startup and cannot leave a stale fence token (P1-3a).
+  pause_coord_.OnWorkerSpawn(use_dedicated, paused_);
   worker_thread_ =
       kernel::object_ref<kernel::XHostThread>(new kernel::XHostThread(
           kernel_state, 128 * 1024, 0,
-          [this]() {
-            if (cvars::use_dedicated_xma_thread) {
+          [this, use_dedicated]() {
+            if (use_dedicated) {
               WorkerThreadMain();
             }
             return 0;
@@ -209,7 +215,9 @@ X_STATUS XmaDecoder::Setup(kernel::KernelState* kernel_state) {
                                      // actually. never calls any guest code
   worker_thread_->set_name("XMA Decoder");
   worker_thread_->set_can_debugger_suspend(true);
-  worker_thread_->Create();
+  if (XFAILED(worker_thread_->Create())) {
+    pause_coord_.OnWorkerExit();
+  }
 
   return X_STATUS_SUCCESS;
 }
@@ -237,8 +245,11 @@ void XmaDecoder::WorkerThreadMain() {
   uint64_t last_decoded = 0, last_no_out = 0, last_consume_empty = 0,
            last_no_space = 0;
 
-  worker_loop_active_.store(true, std::memory_order_release);
   while (worker_running_) {
+    pause_coord_.WorkerCheckpoint();
+    if (!worker_running_) {
+      break;
+    }
     // Okay, let's loop through XMA contexts to find ones we need to decode!
     bool did_work = false;
     const bool measure = cvars::apu_aaudio_log_stats;
@@ -317,9 +328,9 @@ void XmaDecoder::WorkerThreadMain() {
       }
     }
 
-    if (paused_) {
-      pause_fence_.Signal();
-      resume_fence_.Wait();
+    pause_coord_.WorkerCheckpoint();
+    if (!worker_running_) {
+      break;
     }
 
     if (did_work &&
@@ -333,18 +344,15 @@ void XmaDecoder::WorkerThreadMain() {
     }
     xe::threading::Wait(work_event_.get(), false);
   }
-  worker_loop_active_.store(false, std::memory_order_release);
+  pause_coord_.OnWorkerExit();
 }
 
 void XmaDecoder::Shutdown() {
   worker_running_ = false;
+  pause_coord_.BeginShutdown(paused_);
 
   if (work_event_) {
     work_event_->Set();
-  }
-
-  if (paused_) {
-    Resume();
   }
 
   if (worker_thread_) {
@@ -352,6 +360,7 @@ void XmaDecoder::Shutdown() {
     xe::threading::Wait(worker_thread_->thread(), false);
     worker_thread_.reset();
   }
+  pause_coord_.OnWorkerExit();
 
   if (context_data_first_ptr_) {
     memory()->SystemHeapFree(context_data_first_ptr_);
@@ -462,7 +471,14 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
     // The context ID is a bit in the range of the entire context array.
     const uint32_t base_context_id = (r - XmaRegister::Context0Kick) * 32;
     const uint32_t kicked_value = value;
-    const bool dedicated = cvars::use_dedicated_xma_thread;
+    const bool decoder_paused = paused_.load(std::memory_order_acquire);
+    const bool dedicated = cvars::use_dedicated_xma_thread && !decoder_paused;
+    if (decoder_paused && cvars::use_dedicated_xma_thread) {
+      XELOGW(
+          "XmaDecoder::WriteRegister(Context{}Kick=0x{:08X}) while paused; "
+          "decoding inline to avoid WaitForKick deadlock",
+          r - XmaRegister::Context0Kick, kicked_value);
+    }
     // One sequence per kicked context, so each wait below is satisfied only by
     // its own kick being serviced or cancelled.
     uint64_t kick_seqs[32] = {};
@@ -473,20 +489,43 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
       if (!dedicated) {
         if (context.Work()) {
           context.CompleteConsumedKick();
+        } else if (decoder_paused) {
+          context.CancelPendingKicks();
         }
       }
       value &= value - 1;
     }
-    // Signal the decoder thread to start processing.
-    work_event_->SetBoostPriority();
     if (dedicated) {
+      // Signal the decoder thread to start processing.
+      work_event_->SetBoostPriority();
       // Block until the worker finishes, so the game sees updated context data.
       uint32_t remaining = kicked_value;
       while (remaining) {
         const uint32_t bit = std::countr_zero(remaining);
+        // Defensive anti-deadlock guard: never enter blocking WaitForKick() if
+        // Pause() was requested concurrently.
+        if (paused_.load(std::memory_order_acquire)) {
+          XELOGW(
+              "XmaDecoder::WriteRegister(Context{}Kick): decoder paused before "
+              "WaitForKick; servicing remaining contexts inline",
+              r - XmaRegister::Context0Kick);
+          while (remaining) {
+            const uint32_t rem_bit = std::countr_zero(remaining);
+            auto& rem_ctx = *contexts_[base_context_id + rem_bit];
+            if (rem_ctx.Work()) {
+              rem_ctx.CompleteConsumedKick();
+            } else {
+              rem_ctx.CancelPendingKicks();
+            }
+            remaining &= remaining - 1;
+          }
+          break;
+        }
         contexts_[base_context_id + bit]->WaitForKick(kick_seqs[bit]);
         remaining &= remaining - 1;
       }
+    } else if (!decoder_paused && work_event_) {
+      work_event_->SetBoostPriority();
     }
   } else if (r >= XmaRegister::Context0Lock && r <= XmaRegister::Context9Lock) {
     // Context lock command.
@@ -537,35 +576,135 @@ void XmaDecoder::WriteRegister(uint32_t addr, uint32_t value) {
   }
 }
 
+bool XmaDecoder::HasAnyEnabledContext() const {
+  return xendroid::HasAnyEnabledXmaContext(enabled_context_mask_,
+                                           kEnabledContextMaskWords);
+}
+
 void XmaDecoder::Pause() {
-  if (paused_) {
-    return;
-  }
-  paused_ = true;
-
-  // Wake the worker if it's parked idle (no active XMA contexts) so it can
-  // reach the pause check and ack - otherwise this fence deadlocks the
-  // pauser (e.g. the guest-crash handler hanging before it logs anything).
-  if (work_event_) {
-    work_event_->Set();
-  }
-
-  // With inline decoding there is no worker loop to quiesce, so nothing will
-  // ever signal the fence: waiting here hangs the caller, and the pause comes
-  // from the UI thread.
-  if (worker_loop_active_.load(std::memory_order_acquire)) {
-    pause_fence_.Wait();
-  }
+  pause_coord_.Pause(paused_, [this]() {
+    // Wake the worker if it's parked idle (no active XMA contexts) so it can
+    // reach the pause checkpoint immediately.
+    if (work_event_) {
+      work_event_->Set();
+    }
+  });
 }
 
 void XmaDecoder::Resume() {
-  if (!paused_) {
+  if (!pause_coord_.Resume(paused_)) {
     return;
   }
-  paused_ = false;
+  // If any XMA context is enabled (e.g. pending before pause or restored by
+  // XmaDecoder::Restore), wake work_event_ so WorkerThreadMain drains it
+  // immediately instead of sleeping until a future guest kick.
+  if (HasAnyEnabledContext() && work_event_) {
+    work_event_->Set();
+  }
+}
 
-  if (worker_loop_active_.load(std::memory_order_acquire)) {
-    resume_fence_.Signal();
+bool XmaDecoder::Save(ByteStream* stream) {
+  stream->Write<uint32_t>(context_data_first_ptr_);
+  stream->Write<uint32_t>(context_data_last_ptr_);
+  stream->Write(register_file_.values, sizeof(register_file_.values));
+
+  const auto& bitmap_words = context_bitmap_.data();
+  stream->Write<uint32_t>(static_cast<uint32_t>(bitmap_words.size()));
+  if (!bitmap_words.empty()) {
+    stream->Write(bitmap_words.data(),
+                  bitmap_words.size() * sizeof(uint64_t));
+  }
+
+  for (uint32_t i = 0; i < kContextCount; ++i) {
+    stream->Write<bool>(contexts_[i] ? contexts_[i]->is_allocated() : false);
+    stream->Write<bool>(contexts_[i] ? contexts_[i]->is_enabled() : false);
+  }
+  return true;
+}
+
+bool XmaDecoder::Restore(ByteStream* stream) {
+  if (!stream) {
+    return false;
+  }
+  const uint32_t first_ptr = stream->Read<uint32_t>();
+  const uint32_t last_ptr = stream->Read<uint32_t>();
+  if (stream->has_error()) {
+    return false;
+  }
+
+  std::vector<uint32_t> saved_regs(XmaRegisterFile::kRegisterCount, 0u);
+  stream->Read(saved_regs.data(), sizeof(register_file_.values));
+  if (stream->has_error()) {
+    return false;
+  }
+
+  const uint32_t bitmap_word_count = stream->Read<uint32_t>();
+  if (stream->has_error() ||
+      !ValidateXmaRestoreBitmapWordCount(bitmap_word_count,
+                                         stream->remaining())) {
+    XELOGE(
+        "XmaDecoder::Restore: invalid bitmap_word_count={} (max={}, "
+        "remaining={})",
+        bitmap_word_count, kXmaMaxBitmapWords, stream->remaining());
+    stream->set_error();
+    return false;
+  }
+
+  uint64_t saved_bitmap[kXmaMaxBitmapWords];
+  for (uint32_t i = 0; i < kXmaMaxBitmapWords; ++i) {
+    saved_bitmap[i] = UINT64_MAX;
+  }
+  if (bitmap_word_count > 0) {
+    stream->Read(saved_bitmap,
+                 static_cast<size_t>(bitmap_word_count) * sizeof(uint64_t));
+    if (stream->has_error()) {
+      return false;
+    }
+  }
+
+  bool saved_allocated[kContextCount] = {};
+  bool saved_enabled[kContextCount] = {};
+  for (uint32_t i = 0; i < kContextCount; ++i) {
+    saved_allocated[i] = stream->Read<bool>();
+    saved_enabled[i] = stream->Read<bool>();
+    if (stream->has_error()) {
+      return false;
+    }
+  }
+
+  context_data_first_ptr_ = first_ptr;
+  context_data_last_ptr_ = last_ptr;
+  std::memcpy(register_file_.values, saved_regs.data(),
+              sizeof(register_file_.values));
+
+  for (uint32_t i = 0; i < kEnabledContextMaskWords; ++i) {
+    enabled_context_mask_[i].store(0, std::memory_order_seq_cst);
+  }
+  for (uint32_t i = 0; i < kContextCount; ++i) {
+    if (contexts_[i]) {
+      contexts_[i]->Disable();
+      contexts_[i]->Clear();
+      contexts_[i]->CancelPendingKicks();
+      contexts_[i]->set_is_allocated(false);
+    }
+  }
+
+  context_bitmap_.Resize(kContextCount);
+  std::memcpy(context_bitmap_.data().data(), saved_bitmap,
+              sizeof(saved_bitmap));
+
+  for (uint32_t i = 0; i < kContextCount; ++i) {
+    if (contexts_[i]) {
+      contexts_[i]->set_is_allocated(saved_allocated[i]);
+      contexts_[i]->set_is_enabled(saved_enabled[i]);
+    }
+  }
+  return true;
+}
+
+void XmaDecoder::RebindHostThreadHandle(kernel::KernelState* kernel_state) {
+  if (kernel_state && worker_thread_) {
+    kernel_state->RebindHostThreadHandle(worker_thread_.get());
   }
 }
 
