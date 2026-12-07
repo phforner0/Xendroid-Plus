@@ -2937,17 +2937,24 @@ CommandProcessor::PendingZPDSlot CommandProcessor::GetPendingZPDSlot(
     uint32_t slot_base, uint32_t end_record) const {
   PendingZPDSlot pending_slot;
 
-  for (const auto& report_pair : logical_zpd_reports_) {
-    const ZPDReport& report = report_pair.second;
-    if (!report.ended || report.pending_segments == 0 ||
-        report.slot_base != slot_base) {
+  auto slot_it = zpd_slot_report_handles_.find(slot_base);
+  const size_t slot_report_count =
+      slot_it != zpd_slot_report_handles_.end() ? slot_it->second.size() : 0;
+  for (size_t i = 0; i < slot_report_count; ++i) {
+    const ReportHandle report_handle = slot_it->second[i];
+    auto report_it = logical_zpd_reports_.find(report_handle);
+    if (report_it == logical_zpd_reports_.end()) {
+      continue;
+    }
+    const ZPDReport& report = report_it->second;
+    if (!report.ended || report.pending_segments == 0) {
       continue;
     }
 
     // Wait on the oldest unresolved report for this slot first.
     if (pending_slot.report_handle == kInvalidReportHandle ||
-        report_pair.first < pending_slot.report_handle) {
-      pending_slot.report_handle = report_pair.first;
+        report_handle < pending_slot.report_handle) {
+      pending_slot.report_handle = report_handle;
     }
 
     // Slot reuse needs to be handled carefully in fast mode. Keep the biggest
@@ -2984,6 +2991,39 @@ CommandProcessor::PendingZPDSlot CommandProcessor::GetPendingZPDSlot(
   }
 
   return pending_slot;
+}
+
+CommandProcessor::ZPDReport& CommandProcessor::InsertZPDReport(
+    ReportHandle report_handle, uint32_t slot_base) {
+  // A wrapped handle may still name an old report; drop it from its slot first.
+  EraseZPDReport(report_handle);
+  zpd_slot_report_handles_[slot_base].push_back(report_handle);
+  ZPDReport& report = logical_zpd_reports_[report_handle];
+  report.slot_base = slot_base;
+  return report;
+}
+
+void CommandProcessor::EraseZPDReport(ReportHandle report_handle) {
+  auto report_it = logical_zpd_reports_.find(report_handle);
+  if (report_it != logical_zpd_reports_.end()) {
+    EraseZPDReport(report_it);
+  }
+}
+
+void CommandProcessor::EraseZPDReport(
+    std::unordered_map<ReportHandle, ZPDReport>::iterator report_it) {
+  auto slot_it = zpd_slot_report_handles_.find(report_it->second.slot_base);
+  if (slot_it != zpd_slot_report_handles_.end()) {
+    std::vector<ReportHandle>& handles = slot_it->second;
+    for (size_t i = 0; i < handles.size(); ++i) {
+      if (handles[i] == report_it->first) {
+        handles[i] = handles.back();
+        handles.pop_back();
+        break;
+      }
+    }
+  }
+  logical_zpd_reports_.erase(report_it);
 }
 
 bool CommandProcessor::BeginZPDReport(uint32_t report_address) {
@@ -3031,7 +3071,7 @@ bool CommandProcessor::BeginZPDReport(uint32_t report_address) {
           zpd_stats_.failed++;
         }
       }
-      logical_zpd_reports_.erase(zpd_active_segment_.report_handle);
+      EraseZPDReport(zpd_active_segment_.report_handle);
       zpd_active_segment_ = {};
     }
   }
@@ -3112,8 +3152,7 @@ bool CommandProcessor::BeginZPDReport(uint32_t report_address) {
     report_handle = zpd_next_report_handle_++;
   }
 
-  ZPDReport& logical = logical_zpd_reports_[report_handle];
-  logical.slot_base = slot_base;
+  ZPDReport& logical = InsertZPDReport(report_handle, slot_base);
   logical.slot_sequence_id = slot_sequence_id;
   logical.begin_record = begin_record;
   logical.end_record = end_record;
@@ -3170,7 +3209,7 @@ bool CommandProcessor::EndZPDReport(uint32_t report_address,
   zpd_active_segment_.segment_pending_begin = false;
 
   if (!report_record_base) {
-    logical_zpd_reports_.erase(report_handle);
+    EraseZPDReport(report_handle);
     if (cvars::occlusion_query_log) {
       XELOGI(
           "ZPD: EndZPDReport dropping handle={} with unknown record "
@@ -3230,7 +3269,7 @@ bool CommandProcessor::EndZPDReport(uint32_t report_address,
 
   if (resolved_immediately) {
     CommitZPDReport(logical, final_value);
-    logical_zpd_reports_.erase(it);
+    EraseZPDReport(it);
   }
 
   bool has_cross_slot_end =
@@ -3287,7 +3326,7 @@ void CommandProcessor::OpenQuerySegment(bool can_close_submission) {
   if (!IsZPDQueryPoolReady()) {
     zpd_stats_.failed++;
     zpd_force_fake_fallback_ = true;
-    logical_zpd_reports_.erase(zpd_active_segment_.report_handle);
+    EraseZPDReport(zpd_active_segment_.report_handle);
     zpd_active_segment_ = {};
     return;
   }
@@ -3421,7 +3460,7 @@ void CommandProcessor::OnZPDQueryResolved(ReportHandle report_handle,
     if (IsZPDReportCurrent(logical)) {
       CommitZPDReport(logical, final_value);
     }
-    logical_zpd_reports_.erase(it);
+    EraseZPDReport(it);
   }
 }
 
@@ -3472,7 +3511,7 @@ void CommandProcessor::OnZPDQueryCountsResolved(
     if (IsZPDReportCurrent(logical)) {
       CommitZPDReport(logical, final_value);
     }
-    logical_zpd_reports_.erase(it);
+    EraseZPDReport(it);
   }
 }
 
@@ -3540,7 +3579,7 @@ void CommandProcessor::PumpPendingRetire() {
                                     : 1;
       CommitZPDReport(logical_report->second, fallback_delta);
     }
-    logical_zpd_reports_.erase(logical_report);
+    EraseZPDReport(logical_report);
     zpd_pending_retire_handle_ = kInvalidReportHandle;
     zpd_pending_retire_stalls_ = 0;
   }
