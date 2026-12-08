@@ -35,6 +35,10 @@ aparelhos reais.
 ### Uma interface nova
 - **Biblioteca** com busca por nome ou Title ID, favoritos, ordenação, tempo de jogo e
   *Jogados recentemente*, toda navegável pelo controle.
+- **Experiência Xbox 360** (opcional, o botão *Xbox 360* da barra lateral): a biblioteca como o
+  painel do console de 2012, com canais, blocos e navegação pelo controle, e todas as outras telas
+  no mesmo visual de 2012
+  ([docs/x360-experience.md](docs/x360-experience.md)).
 - **Menu durante o jogo** com páginas de gráficos, HUD, controles e sessão, aberto pela
   alça na tela, por Back/Guide ou pelos botões de ombro.
 - **Assistente de primeira execução**, perfis de jogador, backup e restauração de saves
