@@ -24,6 +24,7 @@ export const README_TITLES = {
   'Sonic Unleashed': '53450812',
   'Halo: Reach': '4D53085B',
   'Crysis 3': '4541098E',
+  "Dante's Inferno": '454108CF',
   'Grand Theft Auto IV': '545407F2',
   'Red Dead Redemption': '5454082B',
 };
