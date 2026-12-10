@@ -8,9 +8,12 @@
 <p align="center"><strong>Xbox 360 emulation on Android, tuned for Snapdragon and Adreno.</strong></p>
 
 <p align="center">
+  <a href="https://github.com/phforner0/Xendroid-Plus/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/phforner0/Xendroid-Plus?label=Release&color=1E88E5"></a>
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3DBB2E?logo=android&logoColor=white">
   <img alt="arm64-v8a" src="https://img.shields.io/badge/ABI-arm64--v8a-2B2D31">
   <img alt="Vulkan" src="https://img.shields.io/badge/Vulkan-Adreno%20%7C%20Turnip-AC162C?logo=vulkan&logoColor=white">
+  <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/License-AGPL--3.0-blue"></a>
+  <a href="https://phforner0.github.io/Xendroid-Plus/"><img alt="Website" src="https://img.shields.io/badge/Website-docs-0A66C2"></a>
   <a href="https://discord.gg/uVxMcTxvQ8"><img alt="Discord" src="https://img.shields.io/badge/Discord-community-5865F2?logo=discord&logoColor=white"></a>
   <a href="https://buymeacoffee.com/phforner0"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-support-FFDD00?logo=buymeacoffee&logoColor=black"></a>
 </p>
@@ -31,74 +34,90 @@ and performance and accuracy work measured frame by frame on real hardware.
 
 ## Highlights
 
-### A new interface
-- **Library** with search by name or Title ID, favorites, sorting, play time and
-  *Recently played*, fully usable with a controller.
-- **In-game menu** with graphics, HUD, controls and session pages, opened from the
-  touch handle, Back/Guide or the shoulder buttons.
-- **First-run assistant**, gamer profiles, save backup and restore (with a recovery
-  journal and a trash), title update and DLC installation.
-- **Touch controls** with a layout editor and optional adaptive sticks.
+### Interface and controls
+- **Library** with search by name or Title ID, favorites, sorting, play time,
+  *Recently played*, editable game folders, and multi-disc support, fully usable
+  with a controller.
+- **In-game menu** with 5 pages (`Image`, `Performance`, `HUD`, `Controls`, and
+  `Session`), opened from the touch handle, Back/Guide, or shoulder buttons (`LB`/`RB`).
+- **Visual Save States**: PPSSPP-style in-game overlay with WebP thumbnails,
+  *Undo Last Load*, 2D controller navigation, and cross-restart loading (`XSAV v3`
+  + `'ARLC'` V2).
+- **First-run assistant**, gamer profiles, offline Xbox Live sign-in for DLCs, save
+  backup and restore (with a recovery journal and a trash), and title update / DLC
+  installation.
+- **Touch and physical controls**: layout editor, adaptive sticks, touch camera,
+  button/stick slide, full-range analog triggers, button remapping, P2–P4 controller
+  slots, handheld vibration fallback via Android `VibratorManager` with controller
+  testing, and external display output.
+- **System Link (LAN)** multiplayer support.
 
 ### Performance, measured on device
 - **Per-game settings** applied when a title starts, for the games that need them:
-  Forza Horizon, Forza Horizon 2, Gears of War 3, Crysis 3, Need for Speed: Most
-  Wanted, Rise of the Tomb Raider and more.
+  Forza Horizon, Forza Horizon 2, Gears of War 3, Crysis 3, FIFA Street, Need for
+  Speed: Most Wanted, Rise of the Tomb Raider, Dante's Inferno, Marvel: Ultimate
+  Alliance 2 and more.
 - **Fewer EDRAM transfers** on the host GPU: transfers a draw overwrites are skipped,
   and in the games that allow it, depth drawn at 4× MSAA lands straight in its 1×
   surface and predicated tiling bands are drawn once.
-- **Exact shader fast paths** (texture sign decoding), texture loads straight into
-  images, direct host resolves, and Turnip's shader compiler set up for many small
-  draws.
-- **A lighter command thread**: resolves are copied back into game memory only once
-  the game reads them, commands go out in small batches when the GPU runs out of work,
-  and on Turnip the constant buffers use dynamic offsets and texture descriptor sets
-  are reused.
-- **ARM64 JIT work**: cheap exact NaN handling, ABA-safe guest reservations and
-  VMX denormal flushing.
+- **Exact shader and post-processing fast paths** (texture sign decoding, direct
+  image loads, direct host resolves, Turnip shader compiler tuning for small draws,
+  and default **FP16** CAS/SGSR post-processing).
+- **Lighter command and audio threads**: on-demand resolve readbacks, mid-frame
+  batching, dynamic UBO offsets and descriptor-set reuse on Turnip, unified XMA
+  audio decoding by default, and per-frame ADPF.
+- **ARM64 JIT**: W^X JIT, context promotion, cheap exact NaN handling, ABA-safe guest
+  reservations, VMX denormal flushing, ARMv8.0 LSE guards, and ARM64 TLSDESC /
+  fiber CPU-migration fixes.
 - **Asynchronous shader compilation** with a persistent pipeline cache.
 
-### Accuracy and stability
-- **Rendering fixes** found with frame dumps and checked on device: Crysis 3's lighting
-  and textures, Rise of the Tomb Raider's main menu and first level, and Gears of War
-  3's colors.
-- **The image no longer freezes** after minutes of play on Android (FIFO presentation).
-- **Audio hiccups** fade out and back in instead of clicking, on AAudio and OpenSL ES.
+### Accuracy, stability and GPU support
+- **Rendering fixes** verified on device: Crysis 3 HDR lighting and textures, Forza
+  Motorsport 4 shadows, DiRT 3 Turnip artifacts, Dante's Inferno, Marvel: Ultimate
+  Alliance 2, Forza Horizon, Rise of the Tomb Raider main menu and first level, Gears
+  of War 3 colors, Halo: Reach cutscene faces, and native `D24_UNORM_S8` depth
+  probing on Turnip.
+- **Stability and recovery**: automatic per-game config rollback on crash
+  (`ProfileBootGuard`), fixed `Mount MU` and `cache:` mounts, FIFO presentation stall
+  fix, smooth AAudio and OpenSL ES underrun fade, and Android 16/17 polish.
+- **Beyond Adreno**: direct host-coherent shared memory fallback on **Mali / PanVK**
+  and safe texture fallbacks on **PowerVR**.
 
 ### Tools
-- **Performance HUD** (FPS, frame time, CPU, GPU, RAM, temperatures) and per-game
-  frame-rate limits (unlimited, or 30 to 120 FPS).
-- **Output scaling and sharpening**, including Snapdragon Game Super Resolution.
-- **SGSR1 Edge Direction**, alongside the existing SGSR1 filter, available from
-  Settings and the in-game Image menu; the default scaling filter is unchanged.
+- **Configurable Performance HUD** (selectable metrics: FPS, frame time, Vulkan
+  submits, CPU, GPU, RAM, power, temperatures; plus compact mode) and per-game
+  frame-rate limits (unlimited, or **15, 20, 30, 40 to 120 FPS**).
+- **Output scaling and sharpening**: FSR, CAS, SGSR1 and **SGSR1 Edge Direction**
+  (FP16 by default).
+- **ZeroFG 1.2** (experimental, off by default): unified **RZ+** frame-generation
+  engine with an **On / Off** toggle and **`x2` / `x3` / `x4`** multipliers (capped
+  by display refresh rate; requires a qualified Vulkan 1.3 path — see
+  [integration and validation notes](docs/ZEROFG.md)). Also supports Win-FG and
+  LSFG (with your own `Lossless.dll`).
 - **Driver manager** for Adreno/Turnip drivers, global or per game, with SHA-256
   checks.
-- **Play history** with frame-time percentiles, a diagnostics bundle to share,
-  local compatibility notes and community settings profiles.
-- **Frame generation** (experimental, off by default): Win-FG and LSFG (with your own
-  `Lossless.dll`) turn a 30 fps game into 60 on the screen, and the HUD shows both
-  rates.
-- **ZeroFG** adds Zero (quality) and ReallyZero (lower cost), with an in-game
-  Off/ReallyZero/Zero selector. It is off by default and needs a qualified Vulkan
-  1.3 path; see [integration and validation notes](docs/ZEROFG.md).
+- **Play history** with frame-time percentiles, one-tap diagnostics bundle (including
+  redacted crash history `exit-info.txt`), local compatibility notes and community
+  settings profiles.
 
 ## Performance snapshot
 
-Measured on a **POCO F7** (Snapdragon 8s Gen 4, Adreno 825) with Turnip, in
-development builds (October 2026). Your device, driver and game version will change
-these numbers.
+Measured on a **POCO F7** (Snapdragon 8s Gen 4, Adreno 825) with Turnip (updated
+through v0.5.0–v0.5.1). Your device, driver and game version will change these
+numbers.
 
 | Game | Tested in | Frame rate | Notes |
 |---|---|---|---|
-| Forza Horizon | Racing | 30 fps (game cap) | ~18 ms of GPU time per frame |
+| Forza Horizon | Racing | 30 fps (game cap) | ~18 ms GPU time per frame; under-car flicker quirk override removed in v0.5.1 |
 | Forza Horizon 2 | Racing | 27–30 fps | Forza Horizon's settings applied |
 | Gears of War 3 | Campaign, Versus | 30 fps (game cap) | GPU 40 → 28 ms per frame in its heaviest scene; washed-out colors fixed |
-| Crysis 3 | First checkpoint | 30 fps (game cap) | Up from ~22 fps; lighting and textures fixed |
+| Crysis 3 | First checkpoint | 30 fps (game cap) | Up from ~22 fps; HDR lighting and textures fixed (~31 fps steady state with max clocks in v0.5.1) |
+| Dante's Inferno | Gameplay | ~59 fps | v0.5.0 GPU and audio fixes |
+| Halo: Reach | Campaign, first mission | ~30 fps | Up from 17 fps; cutscene faces and memexport barriers fixed |
 | Halo 4 | Campaign | ~26–30 fps | Video cutscenes fixed; a small shadow flicker remains |
 | Need for Speed: Most Wanted | Racing | ~21 fps | Without forcing the GPU clock (was ~12 fps); boot and gameplay crashes fixed |
 | Rise of the Tomb Raider | Main menu, first level | ~20 fps | Renders now: the menu was a flat blue screen |
 | Sonic Unleashed | Gameplay | 50–52 fps | |
-| Halo: Reach | Menus, intro | 30 fps | Dips to 19 fps |
 | Grand Theft Auto IV | Menus, intro | ~22 fps | Limited by the GPU command thread |
 | Red Dead Redemption | Menus, intro | ~25 fps | Limited by the GPU command thread |
 
@@ -108,17 +127,21 @@ The measurements, methods and optimization plans are in
 
 ## Requirements
 
-- Android 10 or newer on 64-bit ARM (arm64-v8a).
+- Android 10 or newer on 64-bit ARM (`arm64-v8a`).
 - A Vulkan GPU. Adreno 7xx and 8xx with the Turnip driver are the main target; a
-  Snapdragon 8 Gen 2 or newer is recommended.
+  Snapdragon 8 Gen 2 or newer is recommended. Mali/PanVK and PowerVR have
+  experimental support with dedicated fallbacks.
 - Your own Xbox 360 games, dumped from discs or consoles you own: disc images (ISO),
-  ZAR archives or Games on Demand (GOD) packages.
+  ZAR archives or Games on Demand (GOD) packages (including multi-disc titles, title
+  updates and DLCs).
 
 ## Getting started
 
-1. Install the Xendroid+ APK.
-2. Open it and follow the first-run assistant: pick your games folder, or let it
-   create one along with folders for title updates and DLC.
+1. Download and install the APK from the
+   [latest release](https://github.com/phforner0/Xendroid-Plus/releases/latest)
+   (**Stable** releases are recommended; **Preview** builds track `main` updates).
+2. Open it and follow the first-run assistant: pick your games folder (you can edit
+   folders later in Settings), along with folders for title updates and DLC.
 3. Choose a game in the library. While playing, open the in-game menu from the touch
    handle, or with Back/Guide on a controller.
 
@@ -133,8 +156,11 @@ toolchain. The full setup for Linux and Windows hosts is in [BUILD.md](BUILD.md)
 
 ## Documentation
 
+- [Official website](https://phforner0.github.io/Xendroid-Plus/): documentation,
+  compatibility overview and interactive UI simulator.
 - [BUILD.md](BUILD.md): building, testing and installing.
 - [GAME_COMPAT.md](GAME_COMPAT.md): per-game settings and how they are loaded.
+- [docs/ZEROFG.md](docs/ZEROFG.md): ZeroFG integration and validation notes.
 - [`performance-tests/`](performance-tests): device measurements and the optimization
   plans behind each change.
 - [docs/ui-redesign](docs/ui-redesign): the interface redesign;

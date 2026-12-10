@@ -8,9 +8,12 @@
 <p align="center"><strong>Emulação de Xbox 360 no Android, ajustada para Snapdragon e Adreno.</strong></p>
 
 <p align="center">
+  <a href="https://github.com/phforner0/Xendroid-Plus/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/phforner0/Xendroid-Plus?label=Release&color=1E88E5"></a>
   <img alt="Android 10+" src="https://img.shields.io/badge/Android-10%2B-3DBB2E?logo=android&logoColor=white">
   <img alt="arm64-v8a" src="https://img.shields.io/badge/ABI-arm64--v8a-2B2D31">
   <img alt="Vulkan" src="https://img.shields.io/badge/Vulkan-Adreno%20%7C%20Turnip-AC162C?logo=vulkan&logoColor=white">
+  <a href="LICENSE"><img alt="Licença AGPL-3.0" src="https://img.shields.io/badge/Licen%C3%A7a-AGPL--3.0-blue"></a>
+  <a href="https://phforner0.github.io/Xendroid-Plus/pt-BR/"><img alt="Site" src="https://img.shields.io/badge/Site-docs-0A66C2"></a>
   <a href="https://discord.gg/uVxMcTxvQ8"><img alt="Discord" src="https://img.shields.io/badge/Discord-comunidade-5865F2?logo=discord&logoColor=white"></a>
   <a href="https://buymeacoffee.com/phforner0"><img alt="Buy Me a Coffee" src="https://img.shields.io/badge/Buy%20Me%20a%20Coffee-apoie-FFDD00?logo=buymeacoffee&logoColor=black"></a>
 </p>
@@ -32,75 +35,91 @@ aparelhos reais.
 
 ## Destaques
 
-### Uma interface nova
-- **Biblioteca** com busca por nome ou Title ID, favoritos, ordenação, tempo de jogo e
-  *Jogados recentemente*, toda navegável pelo controle.
-- **Menu durante o jogo** com páginas de gráficos, HUD, controles e sessão, aberto pela
-  alça na tela, por Back/Guide ou pelos botões de ombro.
-- **Assistente de primeira execução**, perfis de jogador, backup e restauração de saves
-  (com diário de recuperação e lixeira), instalação de atualizações (TU) e DLC.
-- **Controles de toque** com editor de layout e analógicos adaptativos opcionais.
+### Interface e controles
+- **Biblioteca** com busca por nome ou Title ID, favoritos, ordenação, tempo de jogo,
+  *Jogados recentemente*, pastas de jogos editáveis e suporte a múltiplos discos, toda
+  navegável pelo controle.
+- **Menu durante o jogo** com 5 abas (`Imagem`, `Desempenho`, `HUD`, `Controles` e
+  `Sessão`), aberto pela alça na tela, Back/Guide ou pelos botões de ombro (`LB`/`RB`).
+- **Save States visuais**: painel no jogo estilo PPSSPP com miniaturas WebP,
+  *Desfazer último carregamento*, navegação 2D por controle e carregamento entre
+  reinícios do app (`XSAV v3` + `'ARLC'` V2).
+- **Assistente de primeira execução**, perfis de jogador, login offline do Xbox Live
+  para DLCs, backup e restauração de saves (com histórico de recuperação e lixeira) e
+  instalação de atualizações e DLC.
+- **Controles na tela e físicos**: editor de layout, analógicos adaptativos, câmera por
+  toque, deslize entre botões e analógicos, gatilhos analógicos de curso completo,
+  remapeamento de botões, suporte a jogadores P2–P4, fallback de vibração para portáteis
+  via `VibratorManager` com teste de controle e saída em tela externa.
+- **System Link (LAN)** para partidas em rede local.
 
 ### Desempenho, medido no aparelho
-- **Ajustes por jogo** aplicados quando o título inicia, nos jogos que precisam deles:
-  Forza Horizon, Forza Horizon 2, Gears of War 3, Crysis 3, Need for Speed: Most
-  Wanted, Rise of the Tomb Raider e outros.
+- **Ajustes por jogo** aplicados ao abrir o título, para os jogos que precisam deles:
+  Forza Horizon, Forza Horizon 2, Gears of War 3, Crysis 3, FIFA Street, Need for
+  Speed: Most Wanted, Rise of the Tomb Raider, Dante's Inferno, Marvel: Ultimate
+  Alliance 2 e outros.
 - **Menos transferências de EDRAM** na GPU: transferências que um draw sobrescreve são
   puladas e, nos jogos que permitem, a profundidade desenhada em 4× MSAA vai direto para
   a superfície 1× e as faixas do tiling predicado são desenhadas uma vez só.
-- **Atalhos exatos nos shaders** (decodificação do sinal das texturas), cargas de
-  textura direto nas imagens, resolves diretos no host e o compilador de shaders do
-  Turnip configurado para muitos draws pequenos.
-- **Thread de comandos mais leve**: resolves copiados de volta para a memória do jogo
-  só quando o jogo os lê, comandos enviados em lotes pequenos quando a GPU fica sem
-  trabalho e, no Turnip, constant buffers com offsets dinâmicos e descriptor sets de
-  textura reaproveitados.
-- **Trabalho no JIT ARM64**: tratamento de NaN exato e barato, reservas do guest
-  protegidas contra ABA e denormais do VMX zerados como no console.
+- **Atalhos exatos nos shaders e pós-processamento** (decodificação do sinal das
+  texturas, cargas de textura direto nas imagens, resolves diretos no host, ajuste do
+  compilador do Turnip para muitos draws pequenos e pós-processamento CAS/SGSR em
+  **FP16** por padrão).
+- **Threads de comandos e áudio mais leves**: resolves copiados de volta para a memória
+  do jogo só quando o jogo os lê, envios no meio do quadro em lotes, constant buffers
+  com offsets dinâmicos e descriptor sets reaproveitados no Turnip, decodificação XMA
+  unificada por padrão e ADPF quadro a quadro.
+- **JIT ARM64**: JIT W^X, promoção de contexto, tratamento de NaN exato e barato,
+  reservas do guest protegidas contra ABA, denormais do VMX zerados como no console,
+  guarda LSE para ARMv8.0 e correções de TLSDESC / migração de fibras na CPU ARM64.
 - **Compilação de shaders assíncrona** com cache de pipelines persistente.
 
-### Precisão e estabilidade
-- **Correções de renderização** achadas com dumps de quadro e conferidas no aparelho: a
-  iluminação e as texturas do Crysis 3, o menu principal e a primeira fase do Rise of
-  the Tomb Raider e as cores do Gears of War 3.
-- **A imagem não congela mais** depois de minutos de jogo no Android (apresentação
-  FIFO).
-- **Falhas no áudio** somem e voltam suavemente em vez de estalar, no AAudio e no
-  OpenSL ES.
+### Precisão, estabilidade e suporte a GPUs
+- **Correções de renderização** verificadas no aparelho: iluminação HDR e texturas no
+  Crysis 3, sombras no Forza Motorsport 4, artefatos do DiRT 3 no Turnip, Dante's
+  Inferno, Marvel: Ultimate Alliance 2, Forza Horizon, menu principal e primeira fase
+  do Rise of the Tomb Raider, cores do Gears of War 3, rostos nas cinemáticas de
+  Halo: Reach e detecção nativa de profundidade `D24_UNORM_S8` no Turnip.
+- **Estabilidade e recuperação**: rollback automático de configuração por jogo em caso
+  de falha (`ProfileBootGuard`), correção nas montagens `Mount MU` e `cache:`, fim dos
+  congelamentos em apresentação FIFO, atenuação suave em falhas de áudio no AAudio e
+  OpenSL ES, e suporte refinado ao Android 16/17.
+- **Além do Adreno**: fallback de memória compartilhada host-coherent em **Mali / PanVK**
+  e fallbacks seguros de textura em **PowerVR**.
 
 ### Ferramentas
-- **HUD de desempenho** (FPS, tempo de quadro, CPU, GPU, RAM, temperaturas) e limite de
-  FPS por jogo (ilimitado, ou de 30 a 120 FPS).
-- **Escala e nitidez da imagem**, incluindo o Snapdragon Game Super Resolution.
-- **SGSR1 Edge Direction**, junto do SGSR1 existente, nas configurações e no menu
-  de Imagem durante o jogo; o filtro padrão permanece igual.
+- **HUD de desempenho configurável** (métricas selecionáveis: FPS, tempo de quadro,
+  envios Vulkan, CPU, GPU, RAM, potência, temperaturas; além do modo compacto) e limite
+  de FPS por jogo (ilimitado, ou **15, 20, 30, 40 a 120 FPS**).
+- **Escala e nitidez da imagem**: FSR, CAS, SGSR1 e **SGSR1 Edge Direction** (em FP16
+  por padrão).
+- **ZeroFG 1.2** (experimental, desligado por padrão): motor único **RZ+** de geração
+  de quadros com chave **Ligado / Desligado** e multiplicadores **`x2` / `x3` / `x4`**
+  (limitado à taxa de atualização da tela; exige caminho Vulkan 1.3 qualificado — veja
+  as [notas de integração e validação](docs/ZEROFG.md)). Também suporta Win-FG e LSFG
+  (com o seu próprio `Lossless.dll`).
 - **Gerenciador de drivers** Adreno/Turnip, global ou por jogo, com verificação SHA-256.
-- **Histórico de jogo** com percentis do tempo de quadro, pacote de diagnóstico para
-  compartilhar, notas de compatibilidade locais e perfis de ajustes da comunidade.
-- **Geração de quadros** (experimental, desligada por padrão): Win-FG e LSFG (com o seu
-  próprio `Lossless.dll`) transformam um jogo a 30 fps em 60 na tela, e o HUD mostra
-  as duas taxas.
-- **ZeroFG** oferece Zero (qualidade) e ReallyZero (menor custo), com seletor
-  Off/ReallyZero/Zero durante o jogo. Vem desligado e exige um caminho Vulkan 1.3
-  qualificado; veja as [notas de integração e validação](docs/ZEROFG.md).
+- **Histórico de jogo** com percentis do tempo de quadro, pacote de diagnóstico em um
+  toque (incluindo histórico de falhas anonimizado `exit-info.txt`), notas de
+  compatibilidade locais e perfis de ajustes da comunidade.
 
 ## Desempenho
 
-Medido num **POCO F7** (Snapdragon 8s Gen 4, Adreno 825) com Turnip, em builds de
-desenvolvimento (outubro de 2026). Seu aparelho, driver e versão do jogo vão mudar
-estes números.
+Medido num **POCO F7** (Snapdragon 8s Gen 4, Adreno 825) com Turnip (atualizado até a
+v0.5.0–v0.5.1). Seu aparelho, driver e versão do jogo vão mudar estes números.
 
 | Jogo | Testado em | Taxa de quadros | Observações |
 |---|---|---|---|
-| Forza Horizon | Corrida | 30 fps (limite do jogo) | ~18 ms de GPU por quadro |
-| Forza Horizon 2 | Corrida | 27–30 fps | Com os ajustes do Forza Horizon |
+| Forza Horizon | Corrida | 30 fps (limite do jogo) | ~18 ms de GPU por quadro; override que causava cintilação sob o carro removido na v0.5.1 |
+| Forza Horizon 2 | Corrida | 27–30 fps | Aplicados os ajustes do Forza Horizon |
 | Gears of War 3 | Campanha, Versus | 30 fps (limite do jogo) | GPU de 40 → 28 ms por quadro na cena mais pesada; cores lavadas corrigidas |
-| Crysis 3 | Primeiro checkpoint | 30 fps (limite do jogo) | Eram ~22 fps; iluminação e texturas corrigidas |
+| Crysis 3 | Primeiro checkpoint | 30 fps (limite do jogo) | Eram ~22 fps; iluminação HDR e texturas corrigidas (~31 fps em regime estacionário com clocks máximos na v0.5.1) |
+| Dante's Inferno | Gameplay | ~59 fps | Correções de GPU e áudio da v0.5.0 |
+| Halo: Reach | Campanha, primeira missão | ~30 fps | Eram 17 fps; rostos em cinemáticas e barreiras de memexport corrigidos |
 | Halo 4 | Campanha | ~26–30 fps | Cutscenes em vídeo corrigidas; resta um leve tremor de sombra |
 | Need for Speed: Most Wanted | Corrida | ~21 fps | Sem forçar o clock da GPU (eram ~12 fps); travamentos na abertura e na gameplay corrigidos |
 | Rise of the Tomb Raider | Menu principal, primeira fase | ~20 fps | Agora renderiza: o menu era uma tela azul chapada |
 | Sonic Unleashed | Gameplay | 50–52 fps | |
-| Halo: Reach | Menus, abertura | 30 fps | Cai a 19 fps |
 | Grand Theft Auto IV | Menus, abertura | ~22 fps | Limitado pela thread de comandos da GPU |
 | Red Dead Redemption | Menus, abertura | ~25 fps | Limitado pela thread de comandos da GPU |
 
@@ -110,17 +129,21 @@ As medições, os métodos e os planos de otimização estão em
 
 ## Requisitos
 
-- Android 10 ou mais novo, ARM de 64 bits (arm64-v8a).
-- GPU com Vulkan. Adreno 7xx e 8xx com o driver Turnip são o foco; recomenda-se um
-  Snapdragon 8 Gen 2 ou mais novo.
+- Android 10 ou mais novo, ARM de 64 bits (`arm64-v8a`).
+- GPU com Vulkan. Adreno 7xx e 8xx com o driver Turnip são o foco principal;
+  recomenda-se um Snapdragon 8 Gen 2 ou mais novo. Mali/PanVK e PowerVR contam com
+  suporte experimental e fallbacks dedicados.
 - Seus próprios jogos de Xbox 360, extraídos de discos ou consoles seus: imagens de
-  disco (ISO), arquivos ZAR ou pacotes Games on Demand (GOD).
+  disco (ISO), arquivos ZAR ou pacotes Games on Demand (GOD), incluindo jogos de
+  múltiplos discos, atualizações e DLCs.
 
 ## Primeiros passos
 
-1. Instale o APK do Xendroid+.
-2. Abra e siga o assistente de primeira execução: escolha sua pasta de jogos, ou deixe
-   que ele crie uma, junto com as pastas de atualizações e DLC.
+1. Baixe e instale o APK pela
+   [última release](https://github.com/phforner0/Xendroid-Plus/releases/latest) (as
+   versões **Estáveis** são recomendadas; as **Preview** acompanham o ramo `main`).
+2. Abra e siga o assistente de primeira execução: escolha sua pasta de jogos (você pode
+   editá-la depois nas Configurações), junto com as pastas de atualizações e DLC.
 3. Escolha um jogo na biblioteca. Durante o jogo, abra o menu pela alça na tela, ou com
    Back/Guide no controle.
 
@@ -135,8 +158,11 @@ SPIR-V. O passo a passo para Linux e Windows está no [BUILD.md](BUILD.md):
 
 ## Documentação
 
+- [Site oficial](https://phforner0.github.io/Xendroid-Plus/pt-BR/): documentação,
+  tabela de compatibilidade e simulador interativo da interface.
 - [BUILD.md](BUILD.md): compilar, testar e instalar.
 - [GAME_COMPAT.md](GAME_COMPAT.md): ajustes por jogo e como são carregados.
+- [docs/ZEROFG.md](docs/ZEROFG.md): notas de integração e validação do ZeroFG.
 - [`performance-tests/`](performance-tests): medições no aparelho e os planos de
   otimização por trás de cada mudança.
 - [docs/ui-redesign](docs/ui-redesign): o redesenho da interface;
@@ -151,6 +177,29 @@ SPIR-V. O passo a passo para Linux e Windows está no [BUILD.md](BUILD.md):
   pesquisa em emulação de Xbox 360 de onde vem o núcleo de emulação.
 - Geração de quadros, fontes, escala de imagem e os demais componentes de terceiros
   mantêm suas próprias licenças, listadas no [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+## Releases
+
+As releases seguem versionamento [SemVer](https://semver.org):
+
+- Releases **Estáveis** (`1.2.0`) são publicadas manualmente a partir da `main`: Actions →
+  Xendroid+ → Run workflow, escolhendo `patch` (correções), `minor` (novos recursos) ou
+  `major` (mudança grande). O canal Stable do app acompanha essas versões, e suas notas
+  reúnem tudo desde a versão estável anterior.
+- Cada mudança integrada à `main` publica uma **preview** da próxima versão minor
+  (`1.3.0-preview.88`, sendo 88 o número do build), oferecida no canal Preview do app.
+
+As tags de release mantêm o formato `XenDroid-v<build>-<commit>` lido pelo atualizador
+do app; releases estáveis também recebem uma tag `v1.2.0`.
+
+## Licença
+
+O código próprio do Xendroid+ é Copyright (C) 2026 phforner0 e colaboradores do
+Xendroid+, licenciado sob a [GNU Affero General Public License v3.0 or later](LICENSE).
+Qualquer pessoa que distribuir uma versão modificada, ou permitir seu uso pela rede, deve
+disponibilizar o código-fonte sob a mesma licença. O código vindo do Xenia, do XenDroid e
+dos componentes de terceiros mantém suas respectivas licenças; veja o
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Aviso legal
 
