@@ -9,7 +9,9 @@
 
 #include "xenia/base/clock.h"
 
+#include <atomic>
 #include <mutex>
+#include <thread>
 
 #include "xenia/base/assert.h"
 #include "xenia/base/math.h"
@@ -43,6 +45,11 @@ uint64_t guest_system_time_base_ = Clock::QueryHostSystemTime();
 // Split in numerator (first) and denominator (second).
 // Computed by RecomputeGuestTickScalar.
 std::pair<uint64_t, uint64_t> guest_tick_ratio_ = std::make_pair(1, 1);
+// Fractional remainder (in numerator units, < guest_tick_ratio_.second) of the
+// host-to-guest tick conversion. Carried across updates so that frequent
+// QueryGuestTickCount() calls (guest timer polling, safepoints, HLE clock
+// reads) don't truncate away time and slow the guest clock down.
+uint64_t guest_tick_remainder_ = 0;
 
 // Native guest ticks.
 uint64_t last_guest_tick_count_ = 0;
@@ -53,10 +60,49 @@ GuestTimeHoldRefCounter guest_time_hold_counter_;
 uint64_t held_host_tick_count_ = 0;
 uint64_t held_host_system_time_ = 0;
 
-using tick_mutex_type = std::mutex;
+// Lightweight lock for the guest clock state. UpdateGuestClock() runs on every
+// guest time-base read (mftb/LOAD_CLOCK) from all guest cores and the GPU
+// threads, and the critical section is a host tick sample plus one multiply-
+// divide; a std::mutex cost two libc calls plus the lock word traffic per
+// read. A test-and-test-and-set spinlock over an atomic word keeps the fast
+// path a few instructions. The same lock guards the rare state changes
+// (scalar/frequency changes, time holds, save state).
+class TickSpinLock {
+ public:
+  void lock() {
+    for (uint32_t spins = 0;; ++spins) {
+      if (locked_.load(std::memory_order_relaxed) == 0u &&
+          locked_.exchange(1u, std::memory_order_acquire) == 0u) {
+        return;
+      }
+      if (spins < 32u) {
+#if defined(__aarch64__) && (defined(__GNUC__) || defined(__clang__))
+        __asm__ __volatile__("yield" ::: "memory");
+#else
+        std::this_thread::yield();
+#endif
+      } else {
+        // Long holder (or preempted holder): offer the core to the OS so the
+        // holder can run and release it.
+        std::this_thread::yield();
+      }
+    }
+  }
 
-// Mutex to ensure last_host_tick_count_ and last_guest_tick_count_ are in sync
-// std::mutex tick_mutex_;
+  bool try_lock() {
+    return locked_.load(std::memory_order_relaxed) == 0u &&
+           locked_.exchange(1u, std::memory_order_acquire) == 0u;
+  }
+
+  void unlock() { locked_.store(0u, std::memory_order_release); }
+
+ private:
+  std::atomic<uint32_t> locked_{0u};
+};
+
+using tick_mutex_type = TickSpinLock;
+
+// Lock to ensure last_host_tick_count_ and last_guest_tick_count_ are in sync.
 static tick_mutex_type tick_mutex_;
 
 static std::pair<uint64_t, uint64_t> ComputeGuestTickRatio(
@@ -77,6 +123,49 @@ void RecomputeGuestTickScalar() {
   std::lock_guard<tick_mutex_type> lock(tick_mutex_);
   guest_tick_ratio_ =
       ComputeGuestTickRatio(guest_tick_frequency_, guest_time_scalar_);
+  guest_tick_remainder_ = 0;
+}
+
+// Advances the guest tick counter to host_tick_count, carrying the fractional
+// remainder so the guest clock stays exactly at guest_tick_frequency_ ticks per
+// host second no matter how often it is polled. tick_mutex_ must be held.
+static void AdvanceGuestClockLocked(uint64_t host_tick_count) {
+  if (host_tick_count <= last_host_tick_count_) {
+    if (host_tick_count < last_host_tick_count_) {
+      last_host_tick_count_ = host_tick_count;
+    }
+    return;
+  }
+  const uint64_t host_tick_delta = host_tick_count - last_host_tick_count_;
+  last_host_tick_count_ = host_tick_count;
+  const uint64_t ratio_num = guest_tick_ratio_.first;
+  const uint64_t ratio_den = guest_tick_ratio_.second;
+#if defined(__SIZEOF_INT128__)
+  // The product fits in 64 bits for any realistic poll interval (with the
+  // default 50 MHz guest clock and a 19.2 MHz raw host counter it allows a
+  // ~2.8 year gap between clock reads); then the 128-bit division helper is
+  // avoided and one hardware 64-bit divide does the conversion. Only a huge
+  // gap (or denominator) falls back to the wide path.
+  if (ratio_num != 0u && ratio_den != 0u &&
+      host_tick_delta <= (UINT64_MAX - guest_tick_remainder_) / ratio_num) {
+    const uint64_t prod =
+        host_tick_delta * ratio_num + guest_tick_remainder_;
+    last_guest_tick_count_ += prod / ratio_den;
+    guest_tick_remainder_ = prod % ratio_den;
+    return;
+  }
+  const unsigned __int128 prod =
+      static_cast<unsigned __int128>(host_tick_delta) * ratio_num +
+      guest_tick_remainder_;
+  const uint64_t guest_tick_delta =
+      ratio_den ? static_cast<uint64_t>(prod / ratio_den) : 0u;
+  guest_tick_remainder_ =
+      ratio_den ? static_cast<uint64_t>(prod % ratio_den) : 0u;
+  last_guest_tick_count_ += guest_tick_delta;
+#else
+  last_guest_tick_count_ +=
+      ClockMulDiv64(host_tick_delta, ratio_num, ratio_den);
+#endif
 }
 
 // Update the guest timer for all threads.
@@ -100,13 +189,7 @@ uint64_t UpdateGuestClock() {
       return last_guest_tick_count_;
     }
     // Translate host tick count to guest tick count.
-    uint64_t host_tick_delta = host_tick_count > last_host_tick_count_
-                                   ? host_tick_count - last_host_tick_count_
-                                   : 0;
-    last_host_tick_count_ = host_tick_count;
-    uint64_t guest_tick_delta = ClockMulDiv64(
-        host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
-    last_guest_tick_count_ += guest_tick_delta;
+    AdvanceGuestClockLocked(host_tick_count);
     return last_guest_tick_count_;
   } else {
     // Wait until another thread has finished updating the clock.
@@ -220,17 +303,12 @@ void Clock::HoldGuestTime(bool hold) {
       return;
     }
     if (!cvars::clock_no_scaling) {
-      const uint64_t host_tick_delta =
-          host_tick_count > last_host_tick_count_
-              ? host_tick_count - last_host_tick_count_
-              : 0;
-      last_guest_tick_count_ += ClockMulDiv64(
-          host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
+      AdvanceGuestClockLocked(host_tick_count);
     } else {
       held_host_tick_count_ = host_tick_count;
       held_host_system_time_ = host_system_time;
+      last_host_tick_count_ = host_tick_count;
     }
-    last_host_tick_count_ = host_tick_count;
   } else {
     if (!guest_time_hold_counter_.Release()) {
       return;
@@ -272,12 +350,7 @@ Clock::SavedState Clock::SaveState() {
     out.system_time_base = eff_sys > sys_offset ? (eff_sys - sys_offset) : 0;
   } else {
     if (!guest_time_hold_counter_.is_held()) {
-      const uint64_t host_tick_delta =
-          host_tick > last_host_tick_count_ ? host_tick - last_host_tick_count_
-                                            : 0;
-      last_guest_tick_count_ += ClockMulDiv64(
-          host_tick_delta, guest_tick_ratio_.first, guest_tick_ratio_.second);
-      last_host_tick_count_ = host_tick;
+      AdvanceGuestClockLocked(host_tick);
     }
     out.guest_tick_count = last_guest_tick_count_;
   }
@@ -294,6 +367,7 @@ void Clock::RestoreState(const SavedState& state) {
   guest_time_scalar_ = scalar;
   guest_tick_frequency_ = freq;
   guest_tick_ratio_ = ratio;
+  guest_tick_remainder_ = 0;
   guest_system_time_base_ = state.system_time_base;
   last_guest_tick_count_ = state.guest_tick_count;
   last_host_tick_count_ = host_tick;
