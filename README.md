@@ -42,6 +42,9 @@ and performance and accuracy work measured frame by frame on real hardware.
   the library as the 2012 console dashboard, with channels, tiles and controller
   navigation, and every other screen in the same 2012 look
   ([docs/x360-experience.md](docs/x360-experience.md)).
+- **NXE** (optional, the third choice under **Interface style**): the 2008 "New Xbox Experience" look, with
+  channels stacked over a row of tiles in perspective and a blade guide. Everything the app does is in it
+  ([docs/x360-experience.md](docs/x360-experience.md#nxe-the-2008-look)).
 - **In-game menu** with 5 pages (`Image`, `Performance`, `HUD`, `Controls`, and
   `Session`), opened from the touch handle, Back/Guide, or shoulder buttons (`LB`/`RB`).
 - **Visual Save States**: PPSSPP-style in-game overlay with WebP thumbnails,

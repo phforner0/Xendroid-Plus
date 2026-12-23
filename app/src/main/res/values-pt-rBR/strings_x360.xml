@@ -2,11 +2,15 @@
 <resources>
     <!-- Experiência Xbox 360 (ui/x360): painel opcional inspirado no painel Metro de 2012 do console.
          Nomes de canais e blocos em minúsculas, como no console. -->
-    <string name="x360_switch_label">Xbox 360</string>
     <string name="x360_mode_title">Estilo da interface</string>
     <string name="x360_mode_standard">Padrão</string>
     <string name="x360_mode_standard_sub">Biblioteca moderna com barra lateral e cartões de jogos.</string>
     <string name="x360_mode_x360_sub">Painel clássico Metro de 2012 do Xbox 360 na tela da biblioteca.</string>
+    <!-- The two dashboards, as short choices beside "Standard". -->
+    <string name="x360_mode_metro">Xbox 360 (2012)</string>
+    <string name="x360_mode_nxe">NXE</string>
+    <string name="x360_mode_nxe_sub">New Xbox Experience (2008): canais, uma fila de blocos em perspectiva e o guia em lâminas.</string>
+    <string name="x360_nxe_home">meu Xbox</string>
     <string name="x360_mode_open">Abrir painel Xbox 360</string>
     <string name="x360_switch_off_done">Experiência Xbox 360 desativada</string>
     <string name="x360_sounds_title">Sons da Experiência Xbox 360</string>

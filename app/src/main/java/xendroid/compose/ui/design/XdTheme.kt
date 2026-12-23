@@ -108,14 +108,32 @@ fun contrastRatio(foreground: Color, background: Color): Float {
  */
 object XdSkin {
     var x360: Boolean by mutableStateOf(false)
+
+    /** Which of the console's dashboards the experience takes after: the 2012 one, or the 2008 one. */
+    var nxeStyle: Boolean by mutableStateOf(false)
+
+    /**
+     * The New Xbox Experience of 2008 is on. It is a style of the experience ([x360] is on with it),
+     * so whatever only asks for [x360] works in both; this tells the two looks apart: slate panels
+     * with white words and rounded corners on a green sky, names written with capitals.
+     */
+    val nxe: Boolean get() = x360 && nxeStyle
 }
 
 /** A rounded corner of the standard look; square in the Xbox 360 Experience, as Metro drew everything. */
-fun xdRound(radius: Dp): Shape = if (XdSkin.x360) RectangleShape else RoundedCornerShape(radius)
+fun xdRound(radius: Dp): Shape = when {
+    XdSkin.nxe -> RoundedCornerShape(minOf(radius, NxeCorner))
+    XdSkin.x360 -> RectangleShape
+    else -> RoundedCornerShape(radius)
+}
+
+/** The small rounding of the 2008 dashboard's tiles and panels. */
+val NxeCorner = 5.dp
 
 /** [xdRound] with a radius per corner. */
 fun xdRoundCorners(topStart: Dp = 0.dp, topEnd: Dp = 0.dp, bottomEnd: Dp = 0.dp, bottomStart: Dp = 0.dp): Shape =
-    if (XdSkin.x360) RectangleShape
+    if (XdSkin.nxe) RoundedCornerShape(minOf(topStart, NxeCorner), minOf(topEnd, NxeCorner), minOf(bottomEnd, NxeCorner), minOf(bottomStart, NxeCorner))
+    else if (XdSkin.x360) RectangleShape
     else RoundedCornerShape(topStart = topStart, topEnd = topEnd, bottomEnd = bottomEnd, bottomStart = bottomStart)
 
 /**
@@ -224,11 +242,22 @@ data class XdColors(
         // words on them stay white.
         val MetroController = MetroTouch.copy(sheet = Color(0xFF262A29), controller = true)
 
+        /** The 2008 dashboard's: slate surfaces, white words, its own green. */
+        val NxeTouch = XdColors(
+            bg = Color(0xFF2A353D), s1 = Color(0xFF33414B), s2 = Color(0xFF3B4A55), s3 = Color(0xFF465763),
+            s4 = Color(0xFF516472), sheet = Color(0xFF2E3A44),
+            line = Color(0x24FFFFFF), line2 = Color(0x47FFFFFF),
+            fg = Color.White, fg2 = Color(0xFFE6ECEF), fg3 = Color(0xFFD3DCE0),
+            acc = Color(0xFF649D00), onAcc = Color.White, dyn = Color(0xFF2E3A44), controller = false,
+        )
+        val NxeController = NxeTouch.copy(controller = true)
+
         fun of(mode: InputMode) = if (mode == InputMode.CONTROLLER) Controller else Touch
 
         /** The set for [mode] in the current skin ([XdSkin]). */
         fun current(mode: InputMode) = when {
             !XdSkin.x360 -> of(mode)
+            XdSkin.nxe -> if (mode == InputMode.CONTROLLER) NxeController else NxeTouch
             mode == InputMode.CONTROLLER -> MetroController
             else -> MetroTouch
         }
@@ -248,6 +277,9 @@ data class XdColors(
         }
         return copy(dyn = dyn, acc = acc, onAcc = on)
     }
+
+    /** [acc] as words and icons rather than a fill: NXE's green is too dark to read on its slate panels. */
+    val accInk: Color get() = if (XdSkin.nxe) Color(0xFFB4DC3C) else acc
 
     /** A colour as it shows over [bg] (the translucent controller surfaces made opaque). */
     fun solid(c: Color): Color = c.compositeOver(bg)
@@ -347,7 +379,8 @@ object XdText {
 
     private val standard by lazy { Styles(XdFonts.body, XdFonts.display, metro = false) }
     private val metro by lazy { Styles(XdFonts.metro, XdFonts.metro, metro = true) }
-    private val on: Styles get() = if (XdSkin.x360) metro else standard
+    private val nxe by lazy { Styles(XdFonts.body, XdFonts.body, metro = true) }
+    private val on: Styles get() = if (XdSkin.nxe) nxe else if (XdSkin.x360) metro else standard
 
     val body: TextStyle get() = on.body
     val bodySm: TextStyle get() = on.bodySm
@@ -437,7 +470,8 @@ private val typography by lazy { typographyOf(XdFonts.display, XdFonts.body) }
 private val metroTypography by lazy { typographyOf(XdFonts.metro, XdFonts.metro) }
 
 /** The Material typography of the current skin. */
-private val currentTypography: Typography get() = if (XdSkin.x360) metroTypography else typography
+private val nxeTypography by lazy { typographyOf(XdFonts.body, XdFonts.body) }
+private val currentTypography: Typography get() = if (XdSkin.nxe) nxeTypography else if (XdSkin.x360) metroTypography else typography
 
 /**
  * Tokens for [mode], with the Material theme built from them. [colors] replaces the set (a
@@ -457,7 +491,7 @@ fun XdTheme(mode: InputMode, colors: XdColors? = null, content: @Composable () -
  * light box with a drop shadow, white boxes in it, dark words. Everything drawn inside takes
  * these tokens; outside the panel (the page's name on the backdrop) the experience's own stay.
  */
-fun XdColors.metroPanel(): XdColors = copy(
+fun XdColors.metroPanel(): XdColors = if (XdSkin.nxe) nxePanel() else copy(
     bg = Color(0xFFECEEED), s1 = Color.White, s2 = Color(0xFFF3F4F3), s3 = Color(0xFFE2E5E3), s4 = Color(0xFFD3D7D5),
     sheet = Color(0xFFF3F4F3), line = Color(0x1F000000), line2 = Color(0x38000000),
     fg = Color(0xFF1E2120), fg2 = Color(0xFF474C4A), fg3 = Color(0xFF666C69),
@@ -471,9 +505,9 @@ fun XdColors.metroPanel(): XdColors = copy(
  * The grey right-hand side of a Metro panel (what the chosen line holds), as the console's was:
  * a darker grey with white words, its rows lighter grey boxes.
  */
-val MetroGreyPane = Color(0xFF5C6160)
+val MetroGreyPane: Color get() = if (XdSkin.nxe) Color(0xFF2B363F) else Color(0xFF5C6160)
 
-fun XdColors.metroGreyPane(): XdColors = copy(
+fun XdColors.metroGreyPane(): XdColors = if (XdSkin.nxe) nxePanel().copy(bg = MetroGreyPane, s1 = Color(0xFF35424C), s2 = Color(0xFF3A4852), s3 = Color(0xFF43535F), s4 = Color(0xFF4C5E6B), dyn = MetroGreyPane) else copy(
     bg = MetroGreyPane, s1 = Color(0xFF686D6B), s2 = Color(0xFF6D7270), s3 = Color(0xFF727775), s4 = Color(0xFF797E7C),
     sheet = Color(0xFF2A2E2D), line = Color(0x29FFFFFF), line2 = Color(0x47FFFFFF),
     fg = Color.White, fg2 = Color(0xFFF6F8F7), fg3 = Color(0xFFECEFED),
@@ -483,12 +517,36 @@ fun XdColors.metroGreyPane(): XdColors = copy(
     exposed = Color(0xFFA8D0FF), changed = Color(0xFFD9BFFF),
 )
 
+/** The 2008 dashboard's panel: slate, its words white. */
+private fun XdColors.nxePanel(): XdColors = copy(
+    bg = Color(0xFF33404A), s1 = Color(0xFF3B4954), s2 = Color(0xFF42515D), s3 = Color(0xFF4B5C69), s4 = Color(0xFF556876),
+    sheet = Color(0xFF2E3A44), line = Color(0x1FFFFFFF), line2 = Color(0x3DFFFFFF),
+    fg = Color.White, fg2 = Color(0xFFE3E9EC), fg3 = Color(0xFFC0CBD1),
+    acc = Color(0xFF649D00), onAcc = Color.White, dyn = Color(0xFF33404A),
+    playable = Color(0xFF9BE37F), ingame = Color(0xFFF2D36B), intro = Color(0xFFF5AE6C), boots = Color(0xFFF08F78),
+    nothing = Color(0xFFF07178), none = Color(0xFFC3CBC6), errText = Color(0xFFFFB3B5), dangerText = Color(0xFFFFC7C9),
+    exposed = Color(0xFFA8D0FF), changed = Color(0xFFD9BFFF),
+)
+
+/** The left side of a panel (the lines to choose from), and the line and glyph colours on it. */
+val MetroSide: Color get() = if (XdSkin.nxe) Color(0xFF37444E) else Color(0xFFF8F9F8)
+val MetroHairline: Color get() = if (XdSkin.nxe) Color(0x24FFFFFF) else Color(0x24000000)
+val MetroGlyph: Color get() = if (XdSkin.nxe) Color(0xFFD3DCE0) else Color(0xFF4A4F4D)
+/** The dark band over a sheet, and the one with the buttons along its foot. */
+val MetroBand: Color get() = if (XdSkin.nxe) Color(0xFF232E36) else Color(0xFF2E3231)
+val MetroFoot: Color get() = if (XdSkin.nxe) Color(0xFF28343D) else Color(0xFFD5D9D8)
+
+/** The slate of the 2008 dashboard's panels, lit from the upper left. */
+val NxePanelBrush: Brush = Brush.linearGradient(
+    0f to Color(0xFF4C585C), 0.35f to Color(0xFF39474F), 0.72f to Color(0xFF252E38), 1f to Color(0xFF2F3B47),
+)
+
 /** [content] in a Metro panel's tokens (only in the Xbox 360 Experience). */
 @Composable
 fun XdMetroPanelColors(grey: Boolean = false, content: @Composable () -> Unit) {
     if (!XdSkin.x360) { content(); return }
     val base = LocalXd.current
-    val c = remember(base, grey) { if (grey) base.metroPanel().metroGreyPane() else base.metroPanel() }
+    val c = remember(base, grey, XdSkin.nxe) { if (grey) base.metroPanel().metroGreyPane() else base.metroPanel() }
     val scheme = remember(c) { scheme(c) }
     CompositionLocalProvider(LocalXd provides c) {
         MaterialTheme(colorScheme = scheme, typography = currentTypography, content = content)
@@ -502,6 +560,13 @@ fun XdMetroPanelColors(grey: Boolean = false, content: @Composable () -> Unit) {
 @Composable
 fun XdPanel(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     if (!XdSkin.x360) { Box(modifier, content = content); return }
+    if (XdSkin.nxe) {
+        val shape = RoundedCornerShape(NxeCorner)
+        XdMetroPanelColors {
+            Box(modifier.shadow(14.dp, shape, clip = true, ambientColor = Color.Black, spotColor = Color.Black).background(NxePanelBrush), content = content)
+        }
+        return
+    }
     XdMetroPanelColors {
         Box(
             modifier.shadow(14.dp, RectangleShape, clip = false, ambientColor = Color.Black, spotColor = Color.Black)

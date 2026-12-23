@@ -162,6 +162,8 @@ android {
                 // prints/app); without it they still render every screen, as smoke tests.
                 def shots = project.findProperty('screenshots')
                 if (shots) systemProperty 'xendroid.screenshots', file(shots).absolutePath
+                def style = project.findProperty('screenshotStyle')
+                if (style) systemProperty 'xendroid.screenshotStyle', style
                 maxHeapSize = '3g'
             }
         }

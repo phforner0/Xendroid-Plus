@@ -53,17 +53,17 @@ fun DriverPickerSheet(s: Setting, editing: SettingsEditing, onManage: (() -> Uni
             if (editing.forGame) {
                 val inherit = editing.globalRaw(s)
                 XdMenuItem(stringResource(R.string.xd_drv_use_global, driverName(context, inherit)), onClick = { editing.reset(s); onDismiss() },
-                    icon = if (!editing.changed(s)) XdIcons.checkCircle else XdIcons.reset, tint = if (!editing.changed(s)) c.acc else null)
+                    icon = if (!editing.changed(s)) XdIcons.checkCircle else XdIcons.reset, tint = if (!editing.changed(s)) c.accInk else null)
             }
             val own = !editing.forGame || editing.changed(s)
             XdMenuItem(stringResource(R.string.drv_system), onClick = { pick("") }, subtitle = stringResource(R.string.xd_drv_system_sub),
-                icon = if (own && current.isBlank()) XdIcons.checkCircle else XdIcons.cpu, tint = if (own && current.isBlank()) c.acc else null)
+                icon = if (own && current.isBlank()) XdIcons.checkCircle else XdIcons.cpu, tint = if (own && current.isBlank()) c.accInk else null)
             for (d in installed.orEmpty()) {
                 val path = d.library.absolutePath
                 val on = own && path == current
                 XdMenuItem(listOfNotNull(d.name, d.version).joinToString(" "), onClick = { pick(path) },
                     subtitle = listOfNotNull(formatSize(d.bytes), if (d.verifiedLayout) null else stringResource(R.string.xd_drv_older_import)).joinToString(" · "),
-                    icon = if (on) XdIcons.checkCircle else XdIcons.chip, tint = if (on) c.acc else null)
+                    icon = if (on) XdIcons.checkCircle else XdIcons.chip, tint = if (on) c.accInk else null)
             }
         }
         if (installed?.isEmpty() == true) XdNote(stringResource(R.string.xd_drv_none_installed), icon = XdIcons.info)

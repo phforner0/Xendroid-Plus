@@ -166,7 +166,7 @@ private fun PowerPresetPill(
                 preset.icon(),
                 contentDescription = null,
                 modifier = Modifier.size(16.dp),
-                tint = if (selected) c.acc else c.fg2,
+                tint = if (selected) c.accInk else c.fg2,
             )
             Text(
                 stringResource(preset.titleRes()),
@@ -178,7 +178,7 @@ private fun PowerPresetPill(
             )
             if (selected) {
                 Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
-                    Icon(XdIcons.check, contentDescription = null, modifier = Modifier.size(14.dp), tint = c.acc)
+                    Icon(XdIcons.check, contentDescription = null, modifier = Modifier.size(14.dp), tint = c.accInk)
                 }
             }
         }

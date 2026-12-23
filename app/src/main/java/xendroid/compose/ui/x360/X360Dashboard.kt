@@ -102,6 +102,7 @@ import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.PadButton
 import xendroid.compose.ui.design.XdIcons
+import xendroid.compose.ui.design.XdSkin
 import xendroid.compose.ui.design.padButtonOf
 import xendroid.compose.ui.library.CoverArt
 import xendroid.compose.ui.library.GameActionDialogs
@@ -333,7 +334,10 @@ fun X360Dashboard(viewModel: GameLibraryViewModel, compressVm: GameCompressViewM
         signInOrOut = { pickers = null; afterStartup = false; picking = true },
         links = links,
     )
-    val pages = x360Pages(data, state, art, gamertag?.ifBlank { null }, query, pageActions)
+    val nxe = XdSkin.nxe
+    val grid = x360Pages(data, state, art, gamertag?.ifBlank { null }, query, pageActions)
+    // The 2008 dashboard lines the same tiles up in rows.
+    val pages = if (nxe) nxePages(grid, context, data, art, pageActions) else grid
     // News: the library's games arriving (the first scan finding them, or games added since).
     var gamesKnown by remember { mutableStateOf(games.size) }
     LaunchedEffect(games.size, booting) {
@@ -350,7 +354,9 @@ fun X360Dashboard(viewModel: GameLibraryViewModel, compressVm: GameCompressViewM
             p.xuid.uppercase() to x360ProfileLine(context.resources, games.size, activity.keys.sumOf { own[it] ?: 0L })
         }
     }
-    val tabLabels = X360Channel.entries.map { stringResource(it.label) }
+    val tabLabels = X360Channel.entries.map {
+        if (nxe) nxeLabel(stringResource(if (it == X360Channel.HOME) R.string.x360_nxe_home else it.label)) else stringResource(it.label)
+    }
     // Home also leaves the pages the Guide may be up over (a game's page, a games list).
     val goHome: () -> Unit = { gameMenu = null; view = null; viewQuery = ""; headerFocused = false; goTo(X360Channel.HOME.ordinal) }
     val findAllArt: () -> Unit = {
@@ -505,7 +511,24 @@ fun X360Dashboard(viewModel: GameLibraryViewModel, compressVm: GameCompressViewM
                     label = "x360-view",
                 ) { shown ->
                     if (shown == null) {
-                        if (warm) X360Channels(
+                        if (warm && nxe) NxeChannels(
+                            m = remember(maxWidth, maxHeight) { NxeMetrics.of(maxWidth, maxHeight) },
+                            pages = pages,
+                            labels = tabLabels,
+                            channel = channel,
+                            picks = picks,
+                            entry = entry,
+                            profileName = profileName,
+                            profileLine = profileLine,
+                            profilePicture = profilePicture,
+                            paused = editing || booting || picking || guideOpen || startMenu || customizing != null || gameMenu != null || artPicker != null,
+                            legendHidden = { (guideOpen && !guideClosing) || (startMenu && !startClosing) },
+                            onChannel = goTo,
+                            onProfile = { openGuide() },
+                            onCustomize = { spec ->
+                                if (spec.look is X360Look.Action) { sound(X360Sound.OPEN); customizing = spec }
+                            },
+                        ) else if (warm) X360Channels(
                             m = m,
                             pages = pages,
                             tabLabels = tabLabels,

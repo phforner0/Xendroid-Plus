@@ -40,7 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -75,6 +75,8 @@ import coil.compose.AsyncImage
 import xendroid.compose.ui.design.drawMetroWash
 import xendroid.compose.ui.design.ButtonGlyph
 import xendroid.compose.ui.design.XdIcons
+import xendroid.compose.ui.design.XdSkin
+import xendroid.compose.ui.design.xdRound
 import xendroid.compose.ui.design.rememberCoverColors
 import xendroid.compose.ui.library.CoverArt
 
@@ -96,6 +98,10 @@ internal fun X360Background(modifier: Modifier = Modifier) {
             AsyncImage(picture, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = dim)))
         }
+        return
+    }
+    if (XdSkin.nxe) {
+        Box(modifier.fillMaxSize().nxeScene())
         return
     }
     Box(
@@ -178,9 +184,11 @@ internal fun X360FocusBox(
                 onClick { tap(); true }
             },
     ) {
-        Box(Modifier.matchParentSize().clipToBounds(), content = content)
+        // Square in the 2012 dashboard, a little rounded in the 2008 one.
+        val shape = xdRound(5.dp)
+        Box(Modifier.matchParentSize().clip(shape), content = content)
         Box(
-            Modifier.matchParentSize().drawBehind {
+            Modifier.matchParentSize().clip(shape).drawBehind {
                 if (lift > 0f) {
                     drawRect(
                         Brush.linearGradient(
@@ -194,7 +202,7 @@ internal fun X360FocusBox(
                 if (flash.value > 0f) drawRect(Color.White.copy(alpha = flash.value))
             },
         )
-        if (lift > 0.01f) Box(Modifier.matchParentSize().border(m.frame, X360Colors.frame.copy(alpha = lift)))
+        if (lift > 0.01f) Box(Modifier.matchParentSize().border(m.frame, X360Colors.frame.copy(alpha = lift), shape))
     }
 }
 
@@ -465,7 +473,7 @@ internal fun X360Tabs(
                 tween(220), label = "x360-tab",
             )
             Text(
-                label,
+                if (XdSkin.nxe) label.titled() else label,
                 style = x360Style(m.tabSize).let { if (shadow != null) it.copy(shadow = shadow) else it },
                 color = color,
                 maxLines = 1,
@@ -529,7 +537,7 @@ internal fun X360Legend(m: X360Metrics, hints: List<Triple<String, String, () ->
                 horizontalArrangement = Arrangement.spacedBy(m.px(8f)),
             ) {
                 ButtonGlyph(button, size = m.px(26f).coerceAtLeastDp(18.dp))
-                Text(label, style = x360Style(m.subSize), color = X360Colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (XdSkin.nxe) label.capitalized() else label, style = x360Style(m.subSize), color = X360Colors.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

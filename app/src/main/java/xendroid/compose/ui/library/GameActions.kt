@@ -389,7 +389,7 @@ private fun CollectionsSheet(actions: GameActions, game: Game) {
                         onClick = { actions.editCollectionsWith(game) { GameCollections.setMember(it, collection.name, game.identityKey, !member) } },
                         icon = if (member) XdIcons.check else XdIcons.plus,
                         subtitle = pluralStringResource(R.plurals.xd_lib_games, collection.members.size, collection.members.size),
-                        tint = if (member) Xd.colors.acc else null,
+                        tint = if (member) Xd.colors.accInk else null,
                         modifier = Modifier.weight(1f),
                     )
                     xendroid.compose.ui.design.XdIconButton(XdIcons.trash, stringResource(R.string.common_delete), { confirmDelete = collection.name })
@@ -449,7 +449,7 @@ private fun RatingRow(status: CompatStatus, selected: Boolean, onClick: () -> Un
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         XdMenuItem(compatStatusText(status), onClick = onClick, icon = if (selected) XdIcons.checkCircle else XdIcons.disc,
-            tint = if (selected) c.acc else null, modifier = Modifier.weight(1f))
+            tint = if (selected) c.accInk else null, modifier = Modifier.weight(1f))
         XdStatusPill(compatShortText(status), status.tone())
     }
 }

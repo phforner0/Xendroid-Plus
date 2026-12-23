@@ -325,9 +325,9 @@ fun XdChip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (icon != null) Icon(icon, null, Modifier.size(15.dp), tint = if (selected) c.acc else c.fg3)
+        if (icon != null) Icon(icon, null, Modifier.size(15.dp), tint = if (selected) c.accInk else c.fg3)
         Text(text, style = XdText.chip, color = if (selected) c.fg else c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (count != null) Text(count.toString(), style = XdText.monoNum, color = if (selected) c.acc else c.fg3)
+        if (count != null) Text(count.toString(), style = XdText.monoNum, color = if (selected) c.accInk else c.fg3)
     }
 }
 
@@ -376,7 +376,7 @@ fun <T> XdSegmented(
                     )
                     counts?.getOrNull(i)?.let { n ->
                         Text(n.toString(), style = XdText.monoNum, maxLines = 1,
-                            color = if (on) (if (accent) c.onAcc else c.acc) else c.fg3)
+                            color = if (on) (if (accent) c.onAcc else c.accInk) else c.fg3)
                     }
                 }
             }
@@ -581,7 +581,7 @@ fun XdTextInput(
         if (value.isEmpty()) Text(placeholder, style = style, color = c.fg3, maxLines = 1, overflow = TextOverflow.Ellipsis)
         BasicTextField(
             value = value, onValueChange = onValueChange, singleLine = true, enabled = enabled,
-            textStyle = style.copy(color = c.fg), cursorBrush = SolidColor(c.acc),
+            textStyle = style.copy(color = c.fg), cursorBrush = SolidColor(c.accInk),
             modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.controllerLeaves { value.isEmpty() },
         )
     }
@@ -652,7 +652,7 @@ private fun XdTextInputConfirm(
             if (value.isEmpty()) Text(placeholder, style = style, color = c.fg3, maxLines = 1)
             BasicTextField(
                 value = value, onValueChange = onValueChange, singleLine = true, enabled = enabled,
-                textStyle = style.copy(color = c.fg), cursorBrush = SolidColor(c.acc),
+                textStyle = style.copy(color = c.fg), cursorBrush = SolidColor(c.accInk),
                 modifier = Modifier.fillMaxWidth()
                     .focusRequester(field)
                     .onFocusChanged {
@@ -767,9 +767,9 @@ fun <T> XdSelect(
         DropdownMenu(open, onDismissRequest = { open = false }, modifier = Modifier.background(c.solid(c.sheet))) {
             for ((value, text) in options) {
                 DropdownMenuItem(
-                    text = { Text(text, style = XdText.body, color = if (value == selected) c.acc else c.fg) },
+                    text = { Text(text, style = XdText.body, color = if (value == selected) c.accInk else c.fg) },
                     onClick = { open = false; onSelect(value) },
-                    trailingIcon = if (value == selected) ({ Icon(XdIcons.check, null, Modifier.size(16.dp), tint = c.acc) }) else null,
+                    trailingIcon = if (value == selected) ({ Icon(XdIcons.check, null, Modifier.size(16.dp), tint = c.accInk) }) else null,
                 )
             }
         }
@@ -882,7 +882,7 @@ fun XdLink(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, sty
     val c = Xd.colors
     val shape = xdRound(6.dp)
     Text(
-        text, style = style, color = c.acc,
+        text, style = style, color = c.accInk,
         modifier = modifier.focusRing(shape).clip(shape).clickable(role = Role.Button, onClick = onClick).padding(vertical = 2.dp),
     )
 }

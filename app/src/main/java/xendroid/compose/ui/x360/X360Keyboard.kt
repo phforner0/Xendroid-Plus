@@ -79,7 +79,7 @@ private val PAGES = mapOf(
 )
 
 private val PANEL = Color(0xFFD5D8D7)
-private val KEY = Color(0xFFF3F4F3)
+private val KEY: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF3B4954) else Color(0xFFF3F4F3)
 private val KEY_EDGE = Color(0xFFB4B8B6)
 private val FOCUS = Color(0xFF5DB12F)
 
@@ -275,7 +275,7 @@ private fun TypedText(text: String, cursor: Int, keyH: Dp) {
     val scroll = rememberScrollState()
     LaunchedEffect(text, c) { scroll.scrollTo(scroll.maxValue) }
     Row(
-        Modifier.fillMaxWidth().height(keyH * 1.1f).background(Color.White),
+        Modifier.fillMaxWidth().height(keyH * 1.1f).background(X360Colors.field),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.width(6.dp).fillMaxHeight().background(X360Colors.green))
@@ -313,7 +313,7 @@ private fun confirmButton(): Int =
 private fun keyLook(focused: Boolean, on: Boolean = false, done: Boolean = false): Pair<Color, Color> = when {
     focused -> FOCUS to Color.White
     done -> Color(0xFF4C9A2A) to Color.White
-    on -> Color(0xFFDDEFD2) to X360Colors.ink
+    on -> (if (xendroid.compose.ui.design.XdSkin.nxe) X360Colors.greenDeep else Color(0xFFDDEFD2)) to X360Colors.ink
     else -> KEY to X360Colors.ink
 }
 

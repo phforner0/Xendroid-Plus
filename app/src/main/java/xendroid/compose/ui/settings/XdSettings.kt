@@ -411,7 +411,7 @@ fun XdSettingRow(
     val changed = editing.changed(s)
     val dependency = dependencyText(s, editing)
     val shape = xdRound(14.dp)
-    val accent = if (editing.forGame || XdSkin.x360) c.acc else c.changed
+    val accent = if (editing.forGame || XdSkin.x360) c.accInk else c.changed
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val narrow = maxWidth < 470.dp
         Column(
@@ -461,7 +461,7 @@ private fun RowMeta(s: Setting, editing: SettingsEditing, changed: Boolean, onSh
     FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
         val tag = XdText.tiny.copy(fontWeight = FontWeight.SemiBold)
         val (srcText, srcBg, srcFg) = when {
-            editing.forGame && changed -> Triple(stringResource(R.string.xd_set_src_game), c.acc.copy(alpha = 0.22f), c.acc)
+            editing.forGame && changed -> Triple(stringResource(R.string.xd_set_src_game), c.acc.copy(alpha = 0.22f), c.accInk)
             editing.forGame -> Triple(
                 if (editing.globalRaw(s) != editing.defaultRaw(s)) stringResource(R.string.xd_set_src_global_changed) else stringResource(R.string.xd_set_src_global),
                 c.s3, c.fg2)
@@ -476,9 +476,9 @@ private fun RowMeta(s: Setting, editing: SettingsEditing, changed: Boolean, onSh
         }
         val applyIcon = if (meta.live) XdIcons.bolt else XdIcons.restart
         Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(applyIcon, null, Modifier.size(12.dp), tint = if (meta.live) c.acc else c.fg3)
+            Icon(applyIcon, null, Modifier.size(12.dp), tint = if (meta.live) c.accInk else c.fg3)
             Text(stringResource(if (s is Setting.Action && s.name == "dump_session_logs") R.string.xd_set_action
-                else if (meta.live) R.string.xd_set_live else R.string.xd_set_next_launch), style = tag, color = if (meta.live) c.acc else c.fg3)
+                else if (meta.live) R.string.xd_set_live else R.string.xd_set_next_launch), style = tag, color = if (meta.live) c.accInk else c.fg3)
         }
         if (s !is Setting.Action || s.name == "vulkan_lib_path") {
             Text(s.key.replace('|', '.'), style = XdText.monoSm, color = c.fg3, modifier = Modifier.align(Alignment.CenterVertically))
@@ -519,7 +519,7 @@ private fun PinButton(pinned: Boolean, onClick: () -> Unit) {
             .toggleable(value = pinned, role = Role.Checkbox, onValueChange = { onClick() })
             .semantics { contentDescription = desc },
         contentAlignment = Alignment.Center,
-    ) { Icon(XdIcons.pin, null, Modifier.size(17.dp), tint = if (pinned) c.acc else c.fg3) }
+    ) { Icon(XdIcons.pin, null, Modifier.size(17.dp), tint = if (pinned) c.accInk else c.fg3) }
 }
 
 /** The control a setting edits with, by its kind (switch, segments or list, stepper or slider…). */
@@ -609,7 +609,7 @@ fun XdControllerSettingRow(s: Setting, editing: SettingsEditing, modifier: Modif
     var picking by remember { mutableStateOf(false) }
     if (picking) DriverPickerSheet(s, editing, onOpenDrivers) { picking = false }
     val shape = xdRound(13.dp)
-    val accent = if (editing.forGame || XdSkin.x360) c.acc else c.changed
+    val accent = if (editing.forGame || XdSkin.x360) c.accInk else c.changed
     val sub = when {
         dependency != null -> dependency
         editing.forGame && changed -> stringResource(R.string.xd_set_c_game_from_global, valueLabel(s, editing.globalRaw(s)))
@@ -730,7 +730,7 @@ fun XdResolutionRow(editing: SettingsEditing, compact: Boolean, modifier: Modifi
     if (Xd.controller) {
         val shape = xdRound(13.dp)
         val changed = editing.changed(x) || editing.changed(y)
-        val accent = if (editing.forGame || XdSkin.x360) c.acc else c.changed
+        val accent = if (editing.forGame || XdSkin.x360) c.accInk else c.changed
         var focused by remember { mutableStateOf(false) }
         Row(
             modifier.fillMaxWidth().heightIn(min = if (XdSkin.x360) 40.dp else 54.dp).onFocusChanged { focused = it.isFocused }.focusMoveSound().clip(shape)

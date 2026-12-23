@@ -310,7 +310,7 @@ private fun Steps(stage: UpdateStage) {
         UpdateStage.entries.forEach { s ->
             val (icon, tint) = when {
                 s.ordinal < stage.ordinal -> XdIcons.checkCircle to c.ok
-                s == stage -> XdIcons.refresh to c.acc
+                s == stage -> XdIcons.refresh to c.accInk
                 else -> XdIcons.clock to c.fg3
             }
             StepRow(icon, tint, stringResource(when (s) {

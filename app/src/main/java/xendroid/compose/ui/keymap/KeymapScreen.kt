@@ -337,7 +337,7 @@ private fun KeyCaptureSheet(label: String, current: String, onKey: (Int) -> Unit
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Box(Modifier.size(64.dp).clip(CircleShape).background(Xd.colors.acc.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
-                Icon(XdIcons.gamepad, null, Modifier.size(30.dp), tint = Xd.colors.acc)
+                Icon(XdIcons.gamepad, null, Modifier.size(30.dp), tint = Xd.colors.accInk)
             }
             Text(stringResource(R.string.km_waiting), style = XdText.label, color = Xd.colors.fg)
             Text(stringResource(R.string.km_now, current), style = XdText.small, color = Xd.colors.fg3)

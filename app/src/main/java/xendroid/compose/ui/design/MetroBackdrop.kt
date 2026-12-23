@@ -19,6 +19,7 @@ import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import xendroid.compose.ui.x360.X360Colors
 import xendroid.compose.ui.x360.X360Custom
+import xendroid.compose.ui.x360.nxeScene
 
 /** The faint light from the upper left that the Xbox 360 Experience's floor carries. */
 fun DrawScope.drawMetroWash() {
@@ -41,7 +42,7 @@ fun Modifier.metroBackdrop(): Modifier = composed {
     val revision = X360Custom.revision
     val picture = remember(revision) { X360Custom.background(context) }
     if (picture == null) {
-        Modifier.background(MetroBackdrop).drawBehind { drawMetroWash() }
+        if (XdSkin.nxe) Modifier.nxeScene() else Modifier.background(MetroBackdrop).drawBehind { drawMetroWash() }
     } else {
         val dim = remember(revision) { X360Custom.backgroundDim(context) } / 100f
         val painter = rememberAsyncImagePainter(ImageRequest.Builder(context).data(picture).size(1600, 900).build())

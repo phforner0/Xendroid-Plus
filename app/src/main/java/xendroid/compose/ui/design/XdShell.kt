@@ -197,6 +197,8 @@ interface XdNavigator {
     val x360: Boolean get() = false
     /** Turn the Xbox 360 Experience on or off; [open] also goes to the library, where the dashboard shows. */
     fun setX360(on: Boolean, open: Boolean = on) {}
+    /** Choose which dashboard it is, or the standard interface; [open] also goes to the library. */
+    fun setInterfaceStyle(style: xendroid.compose.ui.x360.InterfaceStyle, open: Boolean = false) {}
     /** The Xbox 360 Experience's Start menu is the Xbox Guide, which lives on the dashboard: go there and open it. */
     fun openXboxGuide() {}
 }
@@ -277,11 +279,11 @@ private fun RailItem(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
     ) {
-        Icon(area.icon, null, Modifier.size(21.dp), tint = if (selected) c.acc else c.fg3)
+        Icon(area.icon, null, Modifier.size(21.dp), tint = if (selected) c.accInk else c.fg3)
         Text(
             stringResource(area.label),
             style = if (compact) XdText.railLabel.copy(fontSize = 10.sp, letterSpacing = (-0.25).sp) else XdText.railLabel,
-            color = if (selected) c.acc else c.fg3,
+            color = if (selected) c.accInk else c.fg3,
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
@@ -379,7 +381,7 @@ private fun MetroTopBar(
     val c = Xd.colors
     val nav = LocalXdNavigator.current
     val back = onBack ?: { nav.area(XdArea.GAMES) }
-    val name = if (art == null && lead == null) title.lowercase(Locale.getDefault()) else title
+    val name = if (art == null && lead == null) xdHeading(title) else title
     Box(modifier.fillMaxWidth()) {
         if (art != null) {
             AsyncImage(art, null, Modifier.matchParentSize().blur(30.dp), contentScale = ContentScale.Crop, alpha = 0.18f)
@@ -407,8 +409,8 @@ private fun MetroTopBar(
 /** A screen's background: its colour, or in the Xbox 360 Experience the dashboard's dark grey. */
 fun Modifier.xdBackdrop(c: XdColors): Modifier = if (XdSkin.x360) metroBackdrop() else background(c.bg)
 
-/** A heading as the current look writes it: lowercase in the Xbox 360 Experience. */
-fun xdHeading(text: String): String = if (XdSkin.x360) text.lowercase(Locale.getDefault()) else text
+/** A heading as the current look writes it: lowercase in the 2012 dashboard, as it is written elsewhere. */
+fun xdHeading(text: String): String = if (XdSkin.x360 && !XdSkin.nxe) text.lowercase(Locale.getDefault()) else text
 
 // ---------------------------------------------------------------- sections
 
@@ -563,13 +565,13 @@ fun XdSectionedScreen(
                     // what the chosen one holds on a dark-grey right side.
                     val metro = XdSkin.x360
                     Row(Modifier.fillMaxSize()) {
-                        Column((if (metro) Modifier.weight(0.4f).background(Color(0xFFF8F9F8)) else Modifier.width(sideWidth).background(c.s1.copy(alpha = 0.45f)))
+                        Column((if (metro) Modifier.weight(0.4f).background(MetroSide) else Modifier.width(sideWidth).background(c.s1.copy(alpha = 0.45f)))
                             .fillMaxHeight().verticalScrollFade(sideScroll).verticalScroll(sideScroll)
                             .padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(if (metro) 1.dp else 2.dp)) {
                             var lastGroup: String? = null
                             for (s in sections) {
                                 if (s.group != null && s.group != lastGroup) {
-                                    Text(if (XdSkin.x360) s.group.lowercase(Locale.getDefault()) else s.group.uppercase(Locale.getDefault()),
+                                    Text(if (XdSkin.x360) xdHeading(s.group) else s.group.uppercase(Locale.getDefault()),
                                         style = if (XdSkin.x360) XdText.label.copy(fontWeight = FontWeight.Light, fontSize = 15.sp) else XdText.cardHead.copy(fontSize = 10.sp),
                                         color = c.fg3,
                                         modifier = Modifier.padding(start = 10.dp, end = 8.dp, top = if (lastGroup == null) 4.dp else 12.dp, bottom = 4.dp))
@@ -633,12 +635,12 @@ private fun SecNavItem(s: XdSection, selected: Boolean, onSelect: (String) -> Un
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         val on = selected && metro
-        Icon(s.icon, null, Modifier.size(17.dp), tint = when { on -> c.onAcc; selected -> c.acc; else -> c.fg3 })
+        Icon(s.icon, null, Modifier.size(17.dp), tint = when { on -> c.onAcc; selected -> c.accInk; else -> c.fg3 })
         Text(s.title, style = if (metro) XdText.label else XdText.labelSm, color = when { on -> c.onAcc; selected -> c.fg; else -> c.fg2 },
             maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = if (compact) Modifier else Modifier.weight(1f))
         when {
             s.goTo != null -> Icon(XdIcons.chevR, null, Modifier.size(14.dp), tint = if (on) c.onAcc else c.fg3)
-            s.badge != null -> Text(s.badge, style = XdText.monoNum.copy(fontSize = 10.5.sp), color = if (on) c.onAcc else c.acc)
+            s.badge != null -> Text(s.badge, style = XdText.monoNum.copy(fontSize = 10.5.sp), color = if (on) c.onAcc else c.accInk)
         }
     }
 }
@@ -775,7 +777,7 @@ private fun SingleBody(
                 val right = Modifier.weight(1f - sideWeight).fillMaxHeight()
                 val sideScroll = rememberScrollState()
                 Column(
-                    left.background(Color(0xFFF8F9F8)).then(if (sideFits) Modifier else Modifier.verticalScroll(sideScroll))
+                    left.background(MetroSide).then(if (sideFits) Modifier else Modifier.verticalScroll(sideScroll))
                         .padding(start = pad.calculateStartPadding(androidx.compose.ui.unit.LayoutDirection.Ltr), end = 14.dp, top = 16.dp, bottom = 18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -1180,11 +1182,11 @@ fun CHead(
             // Metro pages had no badge before their name.
             metro -> {}
             headIcon != null -> Box(Modifier.size(40.dp).clip(xdRound(12.dp)).background(c.s2), contentAlignment = Alignment.Center) {
-                Icon(headIcon, null, Modifier.size(22.dp), tint = c.acc)
+                Icon(headIcon, null, Modifier.size(22.dp), tint = c.accInk)
             }
         }
         Column(Modifier.weight(1f)) {
-            if (metro) Text(if (lead == null) title.lowercase(Locale.getDefault()) else title, style = XdText.page.copy(fontSize = 28.sp), color = c.fg,
+            if (metro) Text(if (lead == null) xdHeading(title) else title, style = XdText.page.copy(fontSize = 28.sp), color = c.fg,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             else Text(title, style = XdText.h1.copy(fontSize = 19.sp), color = c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (subtitle != null) Text(subtitle, style = XdText.small, color = c.fg3, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1306,13 +1308,13 @@ private fun CSectioned(
                     XdPanel(Modifier.weight(1f).fillMaxWidth().padding(top = 2.dp)) {
                         val c = Xd.colors
                         Row(Modifier.fillMaxSize()) {
-                            Column(Modifier.weight(0.44f).fillMaxHeight().background(Color(0xFFF8F9F8))) {
+                            Column(Modifier.weight(0.44f).fillMaxHeight().background(MetroSide)) {
                         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 10.dp, top = 2.dp, bottom = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 var lastGroup: String? = null
                                 for (s in sections) {
                                     if (s.group != null && s.group != lastGroup) {
-                                        Text(if (XdSkin.x360) s.group.lowercase(Locale.getDefault()) else s.group.uppercase(Locale.getDefault()),
+                                        Text(if (XdSkin.x360) xdHeading(s.group) else s.group.uppercase(Locale.getDefault()),
                                             style = if (XdSkin.x360) XdText.label.copy(fontWeight = FontWeight.Light, fontSize = 15.sp) else XdText.cardHead.copy(fontSize = 10.sp),
                                             color = c.fg3,
                                             modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 2.dp))
@@ -1348,7 +1350,7 @@ private fun CSectioned(
                             var lastGroup: String? = null
                             for (s in sections) {
                                 if (s.group != null && s.group != lastGroup) {
-                                    Text(if (XdSkin.x360) s.group.lowercase(Locale.getDefault()) else s.group.uppercase(Locale.getDefault()),
+                                    Text(if (XdSkin.x360) xdHeading(s.group) else s.group.uppercase(Locale.getDefault()),
                                         style = if (XdSkin.x360) XdText.label.copy(fontWeight = FontWeight.Light, fontSize = 15.sp) else XdText.cardHead.copy(fontSize = 10.sp),
                                         color = c.fg3,
                                         modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 2.dp))
@@ -1401,12 +1403,12 @@ private fun CMenuItem(s: XdSection, selected: Boolean, onSelect: (String) -> Uni
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         val fg = when { focused -> c.onAcc; selected -> c.fg; else -> c.fg2 }
-        Icon(s.icon, null, Modifier.size(19.dp), tint = when { focused -> c.onAcc; selected || s.play -> c.acc; else -> c.fg3 })
+        Icon(s.icon, null, Modifier.size(19.dp), tint = when { focused -> c.onAcc; selected || s.play -> c.accInk; else -> c.fg3 })
         Text(s.title, style = XdText.label.copy(fontSize = if (portrait) 13.5.sp else 14.5.sp), color = fg, maxLines = 1,
             overflow = TextOverflow.Ellipsis, modifier = if (portrait) Modifier else Modifier.weight(1f))
         when {
             s.goTo != null -> Icon(XdIcons.chevR, null, Modifier.size(14.dp), tint = if (focused) c.onAcc else c.fg3)
-            s.badge != null -> Text(s.badge, style = XdText.monoNum, color = if (focused) c.onAcc else c.acc)
+            s.badge != null -> Text(s.badge, style = XdText.monoNum, color = if (focused) c.onAcc else c.accInk)
         }
     }
 }
@@ -1763,13 +1765,13 @@ private fun X360StartLine(entry: GuideEntry, modifier: Modifier, onClick: () -> 
             .onFocusChanged { focused = it.isFocused }.focusMoveSound()
             .background(if (focused) X360Colors.green else Color.Transparent)
             .then(if (focused) Modifier else Modifier.drawBehind {
-                drawLine(Color(0x24000000), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
+                drawLine(MetroHairline, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
             })
             .clickable(role = Role.Button) { select?.invoke(); onClick() }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Icon(entry.icon, null, Modifier.size(22.dp), tint = if (focused) Color.White else Color(0xFF4A4F4D))
+        Icon(entry.icon, null, Modifier.size(22.dp), tint = if (focused) Color.White else MetroGlyph)
         Text(
             stringResource(entry.label).capitalized(), style = x360Style(18.dp, if (focused) FontWeight.SemiBold else FontWeight.Normal),
             color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
@@ -1815,7 +1817,7 @@ private fun GuideItem(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(icon, null, Modifier.size(19.dp), tint = when { focused -> c.onAcc; active -> c.acc; else -> c.fg3 })
+        Icon(icon, null, Modifier.size(19.dp), tint = when { focused -> c.onAcc; active -> c.accInk; else -> c.fg3 })
         Text(
             text,
             style = XdText.label.copy(fontSize = 14.5.sp),

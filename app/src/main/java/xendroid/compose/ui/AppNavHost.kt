@@ -193,6 +193,13 @@ fun AppNavHost(
             }
             override fun setX360(on: Boolean, open: Boolean) {
                 xendroid.compose.ui.x360.X360ExperienceStore.setEnabled(context, on)
+                openLibrary(open)
+            }
+            override fun setInterfaceStyle(style: xendroid.compose.ui.x360.InterfaceStyle, open: Boolean) {
+                xendroid.compose.ui.x360.X360ExperienceStore.setStyle(context, style)
+                openLibrary(open)
+            }
+            private fun openLibrary(open: Boolean) {
                 // The dashboard stands in for the library: back there, it starts at once.
                 if (open) { collectionsArea = false; nav.popBackStack(Routes.LIBRARY, inclusive = false) }
             }

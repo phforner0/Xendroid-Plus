@@ -235,7 +235,7 @@ private fun Input(value: String, onValue: (String) -> Unit, placeholder: String,
         if (value.isEmpty() && placeholder.isNotEmpty()) Text(placeholder, style = style, color = c.fg3, maxLines = 1)
         BasicTextField(
             value = value, onValueChange = onValue, singleLine = true, enabled = enabled,
-            textStyle = style.copy(color = if (enabled) c.fg else c.fg3), cursorBrush = SolidColor(c.acc),
+            textStyle = style.copy(color = if (enabled) c.fg else c.fg3), cursorBrush = SolidColor(c.accInk),
             keyboardOptions = KeyboardOptions(keyboardType = type),
             modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused }.controllerLeaves { value.isEmpty() },
         )
@@ -298,7 +298,7 @@ fun PhonePadView(playing: State.Playing, controls: List<OnScreenControl>, opacit
                 .padding(start = 16.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("P${playing.slot + 1}", style = XdText.monoNum.copy(fontSize = 14.sp), color = c.acc)
+            Text("P${playing.slot + 1}", style = XdText.monoNum.copy(fontSize = 14.sp), color = c.accInk)
             playing.latencyMs?.let { Text("$it ms", style = XdText.mono.copy(fontSize = 12.5.sp), color = c.fg2) }
             XdButton(stringResource(R.string.pc_leave), onLeave, kind = XdButtonKind.SECONDARY, size = XdButtonSize.SM, icon = XdIcons.exit)
         }

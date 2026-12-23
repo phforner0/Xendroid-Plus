@@ -182,7 +182,7 @@ internal fun X360SoundsSheet(onDismiss: () -> Unit) {
                         // The white left side: the sounds.
                         Column(
                             Modifier.weight(0.42f).fillMaxHeight()
-                                .background(if (metro) Color(0xFFF8F9F8) else c.s1)
+                                .background(if (metro) xendroid.compose.ui.design.MetroSide else c.s1)
                                 .verticalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
@@ -201,7 +201,7 @@ internal fun X360SoundsSheet(onDismiss: () -> Unit) {
                                 ) {
                                     Text(stringResource(soundLabel(sound).first), style = XdText.label, color = if (on) c.onAcc else c.fg2,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    if (own) Icon(XdIcons.check, null, Modifier.size(15.dp), tint = if (on) c.onAcc else c.acc)
+                                    if (own) Icon(XdIcons.check, null, Modifier.size(15.dp), tint = if (on) c.onAcc else c.accInk)
                                 }
                             }
                         }
