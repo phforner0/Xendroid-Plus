@@ -98,12 +98,12 @@ fun GuestPanelOption(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = if (visualFocus) c.acc else if (danger) c.dangerText else c.fg3)
+        if (icon != null) Icon(icon, null, Modifier.size(20.dp), tint = if (visualFocus) c.accInk else if (danger) c.dangerText else c.fg3)
         Column(Modifier.weight(1f)) {
             Text(
                 text = title,
                 style = if (subtle) XdText.labelSm else XdText.label,
-                color = when { danger -> c.dangerText; checked -> c.acc; subtle -> c.fg2; else -> c.fg },
+                color = when { danger -> c.dangerText; checked -> c.accInk; subtle -> c.fg2; else -> c.fg },
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -111,7 +111,7 @@ fun GuestPanelOption(
         }
         if (value != null) Text(value, style = XdText.labelSm, color = if (visualFocus) c.fg else c.fg2, maxLines = 2,
             overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End, modifier = Modifier.widthIn(max = 210.dp))
-        if (checked) Icon(XdIcons.check, null, Modifier.size(18.dp), tint = c.acc)
+        if (checked) Icon(XdIcons.check, null, Modifier.size(18.dp), tint = c.accInk)
     }
 }
 

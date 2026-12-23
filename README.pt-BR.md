@@ -43,6 +43,9 @@ aparelhos reais.
   a biblioteca como o painel do console de 2012, com canais, blocos e navegação pelo
   controle, e todas as outras telas no mesmo visual de 2012
   ([docs/x360-experience.md](docs/x360-experience.md)).
+- **NXE** (opcional, a terceira escolha em **Estilo da interface**): o visual da "New Xbox Experience" de 2008,
+  com canais empilhados sobre uma fila de blocos em perspectiva e o guia em lâminas. Tudo o que o app faz está
+  nele ([docs/x360-experience.md](docs/x360-experience.md#nxe-the-2008-look)).
 - **Menu durante o jogo** com 5 abas (`Imagem`, `Desempenho`, `HUD`, `Controles` e
   `Sessão`), aberto pela alça na tela, Back/Guide ou pelos botões de ombro (`LB`/`RB`).
 - **Save States visuais**: painel no jogo estilo PPSSPP com miniaturas WebP,

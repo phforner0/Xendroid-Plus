@@ -15,6 +15,10 @@ class ShotApp : android.app.Application() {
         org.robolectric.shadows.ShadowEnvironment.addExternalDir("external")
         org.robolectric.shadows.ShadowEnvironment.setExternalStorageState(android.os.Environment.MEDIA_MOUNTED)
         FakeCore.reset()
+        // `-PscreenshotStyle=METRO|NXE`: every screen in that interface style, to look all of them over in it.
+        System.getProperty("xendroid.screenshotStyle")?.let {
+            xendroid.compose.ui.x360.X360ExperienceStore.setStyle(this, xendroid.compose.ui.x360.InterfaceStyle.valueOf(it))
+        }
         if (xendroid.compose.Emulator.get == null) xendroid.compose.Emulator.get = xendroid.compose.Emulator()
         val global = xendroid.compose.Application.get_global_config_file()
         if (!global.exists()) {

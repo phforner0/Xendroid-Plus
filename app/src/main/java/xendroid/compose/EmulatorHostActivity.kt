@@ -791,7 +791,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         uiScale = xendroid.compose.ui.theme.UiScaleStore.read(this)
         buttonGlyphStyle.value = xendroid.compose.gamepad.ButtonGlyphs.read(this)
         // The in-game menu takes the Xbox 360 Experience's look too; read once per game process.
-        xendroid.compose.ui.design.XdSkin.x360 = xendroid.compose.ui.x360.X360ExperienceStore.enabled(this)
+        xendroid.compose.ui.x360.X360ExperienceStore.applySkin(this)
         // L02: the interface mode chosen in the library; read once per game process.
         menuState.value = menuState.value.copy(
             developer = xendroid.compose.settings.UiModeStore.read(this) == xendroid.compose.settings.UiMode.DEVELOPER,

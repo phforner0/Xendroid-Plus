@@ -102,6 +102,7 @@ import coil.compose.AsyncImage
 import kotlin.math.roundToInt
 import xendroid.compose.R
 import xendroid.compose.core.SessionLogs
+import xendroid.compose.ui.x360.titled
 import xendroid.compose.ui.design.ButtonGlyph
 import xendroid.compose.ui.design.CHints
 import xendroid.compose.ui.design.LocalSwapConfirm
@@ -452,14 +453,14 @@ fun InGameMenu(
 // The Xbox 360 Experience's in-game menu, after the console's Metro guide: a charcoal band with the
 // game, a green rule under it, a white list of categories down the left and a grey pane of rows
 // on the right (lighter grey boxes, a white frame on the one the controller is on).
-internal val MenuLight = Color(0xFFF8F9F8)
-internal val MenuBand = Color(0xFF2B2F2E)
-private val MenuStrip = Color(0xFF222524)
+internal val MenuLight: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF37444E) else Color(0xFFF8F9F8)
+internal val MenuBand: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF232E36) else Color(0xFF2B2F2E)
+private val MenuStrip: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF1C252C) else Color(0xFF222524)
 private val MenuBandSoft = Color(0xFFB4BBB8)
 internal val MenuGreen = Color(0xFF7ACB4E)
-internal val MenuRule = Color(0xFFD9DCDB)
+internal val MenuRule: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF4B5C69) else Color(0xFFD9DCDB)
 /** The rows' pane: a darker grey than the other Metro pages' (the rows' boxes stand out more on it). */
-internal val MenuPane = Color(0xFF4A4F4E)
+internal val MenuPane: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF2B363F) else Color(0xFF4A4F4E)
 
 @Composable
 private fun MetroMenuPanel(
@@ -529,7 +530,7 @@ private fun MetroMenuPanel(
                 CHints(listOfNotNull(XdHint(if (swap) "B" else "A", stringResource(R.string.xd_hint_select)),
                     XdHint("◀/▶", stringResource(R.string.menu_hint_adjust)),
                     XdHint("LB/RB", stringResource(R.string.menu_hint_categories)),
-                    if (dialog) null else XdHint("Y", stringResource(R.string.menu_guide_toggle)) { onGuide(true) },
+                    if (dialog) null else XdHint("Y", guideName()) { onGuide(true) },
                     XdHint(if (swap) "A" else "B", stringResource(R.string.xd_close)) { onAction(InGameAction.RESUME) }),
                     Modifier.padding(horizontal = 14.dp), scrim = false, height = 30.dp)
             } else if (!dialog && portrait) {
@@ -643,7 +644,7 @@ private fun MetroRail(state: InGameMenuState, short: Boolean, onPage: (InGamePag
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp),
         ) {
             GuideRing(20.dp, idle = c.fg3.copy(alpha = 0.5f))
-            Text(xdHeading(stringResource(R.string.menu_guide_toggle)), style = XdText.label.copy(fontSize = 15.sp),
+            Text(guideName(), style = XdText.label.copy(fontSize = 15.sp),
                 color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -686,7 +687,7 @@ private fun MetroTabs(state: InGameMenuState, onPage: (InGamePage) -> Unit, onGu
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             GuideRing(18.dp, idle = c.fg3.copy(alpha = 0.5f))
-            Text(xdHeading(stringResource(R.string.menu_guide_toggle)), style = XdText.label, color = c.fg, maxLines = 1)
+            Text(guideName(), style = XdText.label, color = c.fg, maxLines = 1)
         }
     }
 }
@@ -777,7 +778,7 @@ private fun Head(
                     .padding(horizontal = 10.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(XdIcons.save, null, Modifier.size(14.dp), tint = c.acc)
+                Icon(XdIcons.save, null, Modifier.size(14.dp), tint = c.accInk)
                 Text(pluralStringResource(R.plurals.menu_saved_chip, model.savedChanges, model.savedChanges), style = XdText.labelSm, color = c.fg2, maxLines = 1)
             }
         }
@@ -866,11 +867,11 @@ private fun PageRail(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                 ) {
-                    Icon(page.icon(), null, Modifier.size(iconSize), tint = if (selected) c.acc else c.fg3)
+                    Icon(page.icon(), null, Modifier.size(iconSize), tint = if (selected) c.accInk else c.fg3)
                     Text(
                         page.label(),
                         style = XdText.labelSm.copy(fontSize = if (compact) 11.sp else 11.5.sp),
-                        color = if (selected) c.acc else c.fg2,
+                        color = if (selected) c.accInk else c.fg2,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -913,8 +914,8 @@ private fun PageTabs(state: InGameMenuState, controller: Boolean, onPage: (InGam
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(page.icon(), null, Modifier.size(16.dp), tint = if (selected) c.acc else c.fg3)
-                Text(page.label(), style = XdText.labelSm, color = if (selected) c.acc else c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(page.icon(), null, Modifier.size(16.dp), tint = if (selected) c.accInk else c.fg3)
+                Text(page.label(), style = XdText.labelSm, color = if (selected) c.accInk else c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (controller) ButtonGlyph("RB")
@@ -1021,7 +1022,7 @@ private fun GroupHead(text: String, first: Boolean) {
         Modifier.fillMaxWidth().padding(start = 2.dp, top = if (first) 0.dp else 12.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Text(text.lowercase(), style = XdText.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Light), color = Xd.colors.fg2)
+        Text(if (XdSkin.nxe) text else text.lowercase(), style = XdText.label.copy(fontSize = 15.sp, fontWeight = FontWeight.Light), color = Xd.colors.fg2)
         // A hairline carries the title across, as under the console's section names.
         Box(Modifier.weight(1f).height(1.dp).background(Xd.colors.fg.copy(alpha = 0.16f)))
     }
@@ -1176,7 +1177,7 @@ private fun TitleLine(title: String, value: MenuValue, danger: Boolean, under: B
                 modifier = Modifier.weight(1f, fill = false))
             // On the Xbox 360 Experience's rows (green when chosen) a green tag vanishes: light words on a dark chip read on both.
             if (value.own) Text(stringResource(R.string.menu_tag_game), style = XdText.tiny.copy(fontWeight = FontWeight.Bold),
-                color = if (XdSkin.x360) c.fg else c.acc,
+                color = if (XdSkin.x360) c.fg else c.accInk,
                 modifier = Modifier.clip(xdRound(6.dp)).background(if (XdSkin.x360) Color.Black.copy(alpha = 0.28f) else c.acc.copy(alpha = 0.14f))
                     .padding(horizontal = 6.dp, vertical = 2.dp))
         }
@@ -1199,7 +1200,7 @@ private fun OptionPill(text: String, on: Boolean, check: Boolean, cursor: Boolea
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        if (check && on) Icon(XdIcons.check, null, Modifier.size(14.dp), tint = if (metro) c.onAcc else c.acc)
+        if (check && on) Icon(XdIcons.check, null, Modifier.size(14.dp), tint = if (metro) c.onAcc else c.accInk)
         Text(text, style = XdText.chip, color = if (on) (if (metro) c.onAcc else c.fg) else c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
@@ -1220,7 +1221,7 @@ private fun SavedLine(model: InGameMenuModel, short: Boolean, onOpen: () -> Unit
             .padding(horizontal = 12.dp, vertical = if (short) 5.dp else 7.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Icon(XdIcons.save, null, Modifier.size(15.dp), tint = c.acc)
+        Icon(XdIcons.save, null, Modifier.size(15.dp), tint = c.accInk)
         Text(pluralStringResource(R.plurals.menu_saved_line, model.savedChanges, model.savedChanges, model.gameName ?: stringResource(R.string.app_name)),
             style = XdText.small, color = c.fg2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Icon(XdIcons.chevR, null, Modifier.size(14.dp), tint = c.fg3)
@@ -1390,4 +1391,10 @@ internal fun formatMenuDriverStat(
     if (maxChars == 1) return "…"
     val trimmed = combined.take(maxChars - 1).trimEnd(' ', '(', '[', '-', '/', ',', ':', ';')
     return (if (trimmed.isNotEmpty()) trimmed else combined.take(maxChars - 1)) + "…"
+}
+
+/** The Guide's name on its button: as it is written, or with its capitals in the 2008 style. */
+@Composable
+private fun guideName(): String = stringResource(R.string.menu_guide_toggle).let {
+    if (XdSkin.nxe) it.titled() else xdHeading(it)
 }

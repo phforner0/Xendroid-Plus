@@ -47,6 +47,10 @@ user-provided private runtime data: never included in source, APK, or public
 fixtures. Native tests accept a path to the user's DLL and discard the temporary
 cache they create.
 
+The NXE interface style takes its layout and motion from Xenlyxin
+(https://github.com/Cinnaminin/xenlyxin, CC BY-NC) as a visual reference. No code
+or asset of it is included.
+
 License texts and engine notices are bundled as offline assets under
 `file:///android_asset/engine-licenses/` (fonts: `file:///android_asset/font-licenses/`);
 About → Open-source licenses links to them. Distribute the source and build instructions for the exact APK revision,

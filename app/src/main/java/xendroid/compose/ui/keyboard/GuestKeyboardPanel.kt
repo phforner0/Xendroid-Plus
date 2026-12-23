@@ -121,7 +121,7 @@ private fun Field(grid: KeyboardGrid, onGridChange: (KeyboardGrid) -> Unit, onAc
                 modifier = Modifier.fillMaxWidth().focusRequester(focus),
             ) else Text(buildAnnotatedString {
                 append(grid.text.substring(0, grid.caret))
-                withStyle(SpanStyle(color = c.acc)) { append("|") }
+                withStyle(SpanStyle(color = c.accInk)) { append("|") }
                 append(grid.text.substring(grid.caret))
             }, style = XdText.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

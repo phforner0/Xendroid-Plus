@@ -357,7 +357,7 @@ internal fun X360GameDetail(
                                     modifier = Modifier.align(Alignment.TopEnd).padding(m.px(10f)).size(m.px(if (port) 32f else 26f)),
                                 )
                                 Text(
-                                    t.label, style = x360Style(m.px(if (port) 24f else 19f)), color = Color.White,
+                                    x360Words(t.label), style = x360Style(m.px(if (port) 24f else 19f)), color = Color.White,
                                     maxLines = 2, overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.align(Alignment.BottomStart)
                                         .padding(start = m.px(12f), end = m.px(8f), bottom = m.px(10f)),
@@ -430,7 +430,7 @@ internal fun X360GameDetail(
                     ) {
                         for ((label, value) in rows) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(label, style = gameStyle(m.px(if (port) 22f else 17f)), color = X360Colors.textSoft,
+                                Text(x360Words(label), style = gameStyle(m.px(if (port) 22f else 17f)), color = X360Colors.textSoft,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.width(m.px(if (port) 200f else 230f)))
                                 Text(value, style = gameStyle(m.px(if (port) 26f else 21f)), color = Color.White,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -464,9 +464,9 @@ internal fun X360GameDetail(
                                 contentScale = if (art.smart) ContentScale.Inside else ContentScale.Fit)
                         }
                     }
-                    Text(stringResource(R.string.x360_gd_hero), style = gameStyle(m.px(if (port) 22f else 17f)), color = Color.White,
+                    Text(x360Words(stringResource(R.string.x360_gd_hero)), style = gameStyle(m.px(if (port) 22f else 17f)), color = Color.White,
                         modifier = at(left, top + heroH + 14f))
-                    Text(stringResource(R.string.x360_gd_box), style = gameStyle(m.px(if (port) 22f else 17f)), color = Color.White,
+                    Text(x360Words(stringResource(R.string.x360_gd_box)), style = gameStyle(m.px(if (port) 22f else 17f)), color = Color.White,
                         modifier = at(boxX, boxY + boxH + 14f))
                 }
             }
@@ -535,7 +535,7 @@ private fun GamePicture(hero: File?, art: CoverArt, name: String, modifier: Modi
             Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.18f)))
             AsyncImage(art.model, name, Modifier.fillMaxSize(), contentScale = if (art.smart) ContentScale.Inside else ContentScale.Fit)
             if (emptyNote != null) {
-                Text(emptyNote, style = x360Style(13.dp), color = Color.White.copy(alpha = 0.85f), textAlign = TextAlign.Center,
+                Text(x360Words(emptyNote), style = x360Style(13.dp), color = Color.White.copy(alpha = 0.85f), textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp))
             }
         }
@@ -564,7 +564,7 @@ private fun TileGlyph(tile: GameTile, crossed: Boolean, modifier: Modifier) {
 private fun StatusLine(m: X360Metrics, icon: ImageVector, text: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(10f))) {
         Icon(icon, null, Modifier.size(m.px(22f)), tint = Color.White)
-        Text(text, style = gameStyle(m.px(if (m.portrait) 24f else 20f)), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(x360Words(text), style = gameStyle(m.px(if (m.portrait) 24f else 20f)), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -572,7 +572,7 @@ private fun StatusLine(m: X360Metrics, icon: ImageVector, text: String) {
 @Composable
 private fun Fact(m: X360Metrics, label: String, value: String) {
     Column {
-        Text(label, style = gameStyle(m.px(if (m.portrait) 19f else 15f)), color = X360Colors.textSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(x360Words(label), style = gameStyle(m.px(if (m.portrait) 19f else 15f)), color = X360Colors.textSoft, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(value, style = gameStyle(m.px(if (m.portrait) 28f else 22f)), color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

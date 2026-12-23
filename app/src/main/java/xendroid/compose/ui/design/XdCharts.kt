@@ -69,7 +69,7 @@ fun XdHistogram(
                     if (v <= 0f) return@forEachIndexed
                     val h = (v / peak) * size.height
                     drawRect(
-                        color = if (i in highlight) c.acc else c.acc.copy(alpha = 0.48f),
+                        color = if (i in highlight) c.accInk else c.acc.copy(alpha = 0.48f),
                         topLeft = Offset(i * bw + bw * 0.08f, size.height - h),
                         size = Size(max(1f, bw * 0.84f), h),
                     )

@@ -212,7 +212,7 @@ private fun HowToPage(onClose: () -> Unit) {
                             }
                         }
                         // The note: on a white card with a green edge.
-                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(Color.White)) {
+                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).background(X360Colors.field)) {
                             Box(Modifier.width(m.px(5f).coerceAtLeast(3.dp)).fillMaxHeight().background(X360Colors.green))
                             Text(
                                 stringResource(R.string.x360_howto_note), style = x360Style(m.px(15f).coerceAtLeast(10.dp)),

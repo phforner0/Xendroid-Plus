@@ -493,7 +493,7 @@ private fun ControllerProfiles(profiles: List<ProfileEntry>, slots: List<String?
                 BigTile(onClick = { onPick(p) }, on = p.isActive) {
                     ProfileAvatar(p.xuid, p.gamertag, p.hasAvatar, 88.dp)
                     Text(p.gamertag.ifBlank { p.xuid }, style = XdText.label.copy(fontSize = 16.sp), color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(statusText(p, slots) ?: languageText(p), style = XdText.small, color = if (p.isActive) c.acc else c.fg3, maxLines = 1)
+                    Text(statusText(p, slots) ?: languageText(p), style = XdText.small, color = if (p.isActive) c.accInk else c.fg3, maxLines = 1)
                 }
             }
             item {
@@ -542,7 +542,7 @@ private fun Players(profiles: List<ProfileEntry>, slots: List<String?>, onPick: 
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("P${n + 1}", style = XdText.monoNum, color = if (p != null) c.acc else c.fg3)
+                                Text("P${n + 1}", style = XdText.monoNum, color = if (p != null) c.accInk else c.fg3)
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     if (p != null) ProfileAvatar(p.xuid, p.gamertag, p.hasAvatar, 30.dp)
                                     Text(p?.gamertag?.ifBlank { p.xuid } ?: stringResource(R.string.pf_nobody_signs_in), style = XdText.label,
@@ -606,7 +606,7 @@ internal fun ProfileChoice(p: ProfileEntry, line: String, selected: Boolean, onC
             Text(p.gamertag.ifBlank { p.xuid }, style = XdText.label, color = c.fg)
             Text(line, style = XdText.small, color = c.fg3)
         }
-        if (selected) Icon(XdIcons.check, null, Modifier.size(18.dp), tint = c.acc)
+        if (selected) Icon(XdIcons.check, null, Modifier.size(18.dp), tint = c.accInk)
     }
 }
 
@@ -733,7 +733,7 @@ private fun ProfileForm(
 @Composable
 private fun FormLine(label: String, content: @Composable () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().drawBehind {
-        drawLine(Color(0x24000000), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
+        drawLine(xendroid.compose.ui.design.MetroHairline, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
     }) {
         val sideBySide = maxWidth >= 480.dp
         val name: @Composable () -> Unit = { Text(label, style = x360Style(18.dp), color = Xd.colors.fg, maxLines = 2) }

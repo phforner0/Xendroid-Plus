@@ -384,7 +384,7 @@ class GameCards(
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Icon(XdIcons.timeline, null, Modifier.size(18.dp), tint = c.acc)
+            Icon(XdIcons.timeline, null, Modifier.size(18.dp), tint = c.accInk)
             Column(Modifier.weight(1f)) {
                 Text(listOfNotNull(runWhen(r), r.playedMs?.let { xendroid.compose.sessions.formatPlayTime(it) }, runFps(r)).joinToString(" · "),
                     style = XdText.label, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)

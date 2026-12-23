@@ -298,7 +298,7 @@ internal fun X360ProfilePicker(
                 horizontalAlignment = Alignment.End,
             ) {
                 Text(
-                    stringResource(R.string.x360_pick_title),
+                    x360Words(stringResource(R.string.x360_pick_title)),
                     style = x360Style(m.px(41.5f).coerceAtLeast(20.dp), FontWeight.Light).copy(shadow = shade),
                     color = text, textAlign = TextAlign.End, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
@@ -411,7 +411,7 @@ private class AvatarAsk(val xuid: String, val name: String)
 internal fun X360PickerBackdrop() {
     val context = LocalContext.current
     val onPicture = remember(X360Custom.revision) { X360Custom.background(context) != null }
-    if (onPicture) X360Background() else PickerFloor()
+    if (onPicture || xendroid.compose.ui.design.XdSkin.nxe) X360Background() else PickerFloor()
 }
 
 /**
@@ -552,7 +552,7 @@ private fun ProfileSlot(
             // Under the name: how many games, and how long this profile has played.
             if (info.isNotEmpty()) Text(
                 info, style = x360Style(m.px(14.5f).coerceAtLeast(10.dp)).copy(shadow = shade),
-                color = text.copy(alpha = 0.66f), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                color = text.copy(alpha = if (xendroid.compose.ui.design.XdSkin.nxe) 0.9f else 0.66f), maxLines = 2, overflow = TextOverflow.Ellipsis,
             )
         }
 

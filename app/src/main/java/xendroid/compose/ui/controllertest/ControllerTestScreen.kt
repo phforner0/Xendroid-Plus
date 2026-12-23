@@ -434,7 +434,7 @@ private fun CheckChip(name: String, pressed: Boolean, seen: Boolean) {
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Text(name, style = XdText.chip.copy(fontSize = 12.sp), color = if (pressed) c.onAcc else if (seen) c.fg else c.fg2, maxLines = 1)
-        if (seen && !pressed) Icon(XdIcons.check, null, Modifier.size(13.dp), tint = c.acc)
+        if (seen && !pressed) Icon(XdIcons.check, null, Modifier.size(13.dp), tint = c.accInk)
     }
 }
 

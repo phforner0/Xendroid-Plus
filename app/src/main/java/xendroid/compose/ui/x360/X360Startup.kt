@@ -160,7 +160,7 @@ internal fun X360Startup(soundsOn: Boolean, skipSignal: Int = 0, onQuiet: () -> 
             }
             .focusable()
             .pointerInput(Unit) { detectTapGestures { finish(skipped = true) } }
-            .drawBehind { if (!useVideo) drawLight(clock.value) },
+            .drawBehind { if (!useVideo) { if (xendroid.compose.ui.design.XdSkin.nxe) drawNxeLight(clock.value) else drawLight(clock.value) } },
     ) {
         // The video waits for its sound to be ready (a moment of black), so they start together.
         if (useVideo && video != null && audioSettled) {
@@ -220,8 +220,9 @@ internal fun X360Startup(soundsOn: Boolean, skipSignal: Int = 0, onQuiet: () -> 
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            XdLogo(size = 72.dp)
-            Text("xendroid+", style = x360Style(34.dp, FontWeight.Light), color = Color.White)
+            val nxe = xendroid.compose.ui.design.XdSkin.nxe
+            if (nxe) NxeOrb(132.dp) else XdLogo(size = 72.dp)
+            Text("xendroid+", style = x360Style(34.dp, FontWeight.Light), color = if (nxe) Color(0xFF3F4A2A) else Color.White)
         }
     }
 }

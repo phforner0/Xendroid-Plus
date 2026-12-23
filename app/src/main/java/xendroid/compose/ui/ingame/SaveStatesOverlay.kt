@@ -291,7 +291,7 @@ private fun SaveStatesHeader(
                 .background(c.acc.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(XdIcons.save, null, Modifier.size(if (short) 18.dp else 20.dp), tint = c.acc)
+            Icon(XdIcons.save, null, Modifier.size(if (short) 18.dp else 20.dp), tint = c.accInk)
         }
         Column(Modifier.weight(1f)) {
             Text(
@@ -746,7 +746,7 @@ private fun SaveStateBusyOverlay(busy: SaveStateBusyOp) {
         ) {
             CircularProgressIndicator(
                 modifier = Modifier.size(24.dp),
-                color = c.acc,
+                color = c.accInk,
                 strokeWidth = 2.8.dp,
             )
             Text(

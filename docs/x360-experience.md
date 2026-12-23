@@ -6,7 +6,7 @@ on, go to **Settings → Interface → Interface style** (the space on the side 
 the **Multiplayer** hub). The dashboard opens at once. While it is on there is no side bar (the 2012
 dashboard had none): the **standard interface** tile on the dashboard's settings channel (or the
 Xbox Guide menu with a controller) turns it off, with Undo. The choice is kept between sessions
-(`ui_look` preferences, key `x360_experience`). With it off, the app is as before.
+(`ui_look` preferences, keys `x360_experience` and `x360_style`). With it off, the app is as before.
 
 While it is on, **every screen of the app takes the 2012 look**, not only the dashboard: Settings,
 the game sheet, profiles, content, controls, drivers, dialogs and the in-game menu (see
@@ -396,3 +396,24 @@ settled on which page, whether the visitor has come and gone, whether the social
 profiles are in view, where the selection goes, the file name of a profile's avatar; tested in `X360PlayersTest`) and
 `X360SignedIn` reads who is signed in for the screens that have no library view model.
 `AppNavHost` swaps it in for the library and adds `settings/{section}`.
+
+## NXE: the 2008 look
+
+**Settings → Interface → Interface style** has three choices: Standard, Xbox 360 (2012) and NXE. NXE is a
+second look of the same Xbox 360 Experience (`XdSkin.x360` stays true with it; `XdSkin.nxe` tells them apart),
+so its tiles, actions, pins, customised tiles, sounds, profiles, guide and in-game menu are the ones described above.
+
+- **Channels** are stacked at the left, the current one the largest; the tiles of a channel (`nxePages`, made from
+  the same `x360Pages`) stand in one row that recedes to the right, each with its reflection on the floor.
+- **My games & apps** is a row of boxes with the same filters and orders. The **guide** is three glossy blades.
+- **Controls**: left/right move along the row, up/down change channel (they wrap), LB/RB skip five tiles, A opens,
+  X shows details or customises, Y pins, Back opens the guide and Start the menu. By touch: swipe either way,
+  tap a tile to bring it forward and again to open it, hold it for its details.
+- **Speed**: the scene is kept as one picture, a moving row changes only layer properties, and a new row is built
+  two tiles a frame.
+
+The layout and motion follow [Xenlyxin](https://github.com/Cinnaminin/xenlyxin), a recreation of the NXE dashboard,
+used as a visual reference only. None of its code, pictures, fonts or sounds are included: the scene, tiles and
+blades are drawn in code (`Nxe*.kt`) and the type is Barlow, which the app already had.
+
+`-PscreenshotStyle=NXE` (or `METRO`) renders the screen tests in that style.

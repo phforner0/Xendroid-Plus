@@ -387,7 +387,7 @@ object X360Custom {
             ZipOutputStream(out.buffered()).use { zip ->
                 val settings = JSONObject()
                 for ((k, v) in prefs(context).all) {
-                    if (!k.startsWith("x360_") || k == X360ExperienceStore.KEY) continue
+                    if (!k.startsWith("x360_") || X360ExperienceStore.isChoice(k)) continue
                     when (v) {
                         is Boolean -> settings.put(k, JSONObject().put("b", v))
                         is Int -> settings.put(k, JSONObject().put("i", v))
@@ -453,10 +453,10 @@ object X360Custom {
             return@withContext false
         }
         val edit = prefs(context).edit()
-        for (k in prefs(context).all.keys) if (k.startsWith("x360_") && k != X360ExperienceStore.KEY) edit.remove(k)
+        for (k in prefs(context).all.keys) if (k.startsWith("x360_") && !X360ExperienceStore.isChoice(k)) edit.remove(k)
         settings?.let { json ->
             for (k in json.keys()) {
-                if (!k.startsWith("x360_") || k == X360ExperienceStore.KEY) continue
+                if (!k.startsWith("x360_") || X360ExperienceStore.isChoice(k)) continue
                 val v = json.optJSONObject(k) ?: continue
                 when {
                     v.has("b") -> edit.putBoolean(k, v.getBoolean("b"))

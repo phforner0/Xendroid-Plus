@@ -198,7 +198,7 @@ private fun Steps(status: BootStatus, started: Map<BootStatus.Stage, Long>, modi
             val now = line.now
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Icon(when { done -> XdIcons.checkCircle; now -> XdIcons.refresh; else -> XdIcons.clock }, null, Modifier.size(20.dp),
-                    tint = when { done -> c.acc; now -> c.fg; else -> c.fg3 })
+                    tint = when { done -> c.accInk; now -> c.fg; else -> c.fg3 })
                 Text(line.text, style = XdText.body.copy(fontSize = 15.sp), color = if (done || now) c.fg else c.fg3, modifier = Modifier.weight(1f, fill = false))
                 if (line.took != null) Text(line.took, style = XdText.monoSm, color = c.fg3)
             }

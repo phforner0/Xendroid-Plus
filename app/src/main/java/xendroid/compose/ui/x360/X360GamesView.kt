@@ -59,6 +59,7 @@ import xendroid.compose.gamepad.NavRepeat
 import xendroid.compose.data.Game
 import xendroid.compose.ui.design.PadButton
 import xendroid.compose.ui.design.XdIcons
+import xendroid.compose.ui.design.XdSkin
 import xendroid.compose.ui.design.padButtonOf
 import xendroid.compose.ui.library.CoverArt
 import xendroid.compose.ui.library.LibraryData
@@ -214,6 +215,25 @@ internal fun X360GamesView(
             .onPreviewKeyEvent { onKey(it) }
             .focusable(),
     ) {
+        if (XdSkin.nxe) {
+            NxeLibrary(
+                m = remember(maxWidth, maxHeight) { NxeMetrics.of(maxWidth, maxHeight) },
+                title = title, games = games, at = focused, onRow = top < 0, art = art,
+                line = { g -> playedAgo(data.played(g))?.let { stringResource(R.string.x360_last_played, it) } ?: stringResource(R.string.x360_not_played) },
+                pinned = { data.favorite(it) },
+                onPick = { top = -1; if (it != index) { sound(X360Sound.MOVE); index = it } },
+                onPlay = { sound(X360Sound.LAUNCH); onPlay(it) },
+                onDetails = { sound(X360Sound.OPEN); onDetails(it) },
+                onPin = onPin,
+                onBack = onBack,
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(m.px(60f))) {
+                    TopChoice(m, stringResource(R.string.x360_show_me).capitalized(), filterLabel(filter).titled(), top == 0) { top = 0; shiftFilter(1, wrap = true) }
+                    TopChoice(m, stringResource(R.string.x360_sort).capitalized(), stringResource(sort.label).titled(), top == 1) { top = 1; nextSort() }
+                }
+            }
+            return@BoxWithConstraints
+        }
         // Landscape: five whole cards with a sliver of the next one at each edge (the chosen card
         // in the middle), as far as the height allows. Portrait keeps its three.
         val cardW = if (m.portrait) m.px(230f) else {

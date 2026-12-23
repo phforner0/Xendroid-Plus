@@ -23,23 +23,25 @@ import xendroid.compose.R
 internal object X360Colors {
     val bgTop = Color(0xFF3A3E3C)
     val bgMid = Color(0xFF1E2120)
-    val bgBottom = Color(0xFF0B0C0C)
-    val green = Color(0xFF4C9A2A)
-    val greenDeep = Color(0xFF3A7D1F)
+    val bgBottom: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF182026) else Color(0xFF0B0C0C)
+    val green: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF649D00) else Color(0xFF4C9A2A)
+    val greenDeep: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF3F6A00) else Color(0xFF3A7D1F)
     val channel = Color(0xFFFFFFFF)
-    val channelIdle = Color(0xFF7D8280)
+    val channelIdle: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xB3FFFFFF) else Color(0xFF7D8280)
     val text = Color(0xFFF1F3F2)
-    val textSoft = Color(0xFFA3A8A6)
+    val textSoft: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFFE1E8E4) else Color(0xFFA3A8A6)
     /** Type on the white search box. */
-    val ink = Color(0xFF2C2E2D)
-    val inkSoft = Color(0xFF6C706E)
-    val frame = Color(0xFFFFFFFF)
+    val ink: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFFFFFFFF) else Color(0xFF2C2E2D)
+    val inkSoft: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFFC0CBD1) else Color(0xFF6C706E)
+    /** A field to type in, or a card on a panel: white, or the 2008 dashboard's darker slate. */
+    val field: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF3F4E59) else Color.White
+    val frame: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFFDDF08A) else Color(0xFFFFFFFF)
     /** Placeholders and empty states: a sheet of frosted glass over the background. */
     val panel = Color(0x24FFFFFF)
     val gameBase = Color(0xFF262A28)
     /** The light tiles of the games page, and the dark strip with the name along the foot of one. */
-    val tileLight = Color(0xFFEEF0EF)
-    val tileLightCap = Color(0xFF5C6160)
+    val tileLight: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF3B4954) else Color(0xFFEEF0EF)
+    val tileLightCap: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF28343D) else Color(0xFF5C6160)
     /** The dashboard's floor: charcoal at the top, grey through the middle, near white at the foot. */
     val floorTop = xendroid.compose.ui.design.MetroFloorTop
     val floorMid = xendroid.compose.ui.design.MetroFloorMid
@@ -51,12 +53,22 @@ internal object X360Colors {
  * licence in assets/font-licenses) comes from the same designer and stands in for it.
  */
 internal object X360Fonts {
-    val family = FontFamily(
+    /** Barlow (SIL Open Font License, already the app's own face) for the squarer type of the 2008 dashboard. */
+    val nxe = FontFamily(
+        Font(R.font.barlow_regular, FontWeight.Normal),
+        Font(R.font.barlow_medium, FontWeight.Medium),
+        Font(R.font.barlow_semibold, FontWeight.SemiBold),
+    )
+    val family: FontFamily get() = if (xendroid.compose.ui.design.XdSkin.nxe) nxe else metro
+    private val metro = FontFamily(
         Font(R.font.x360_open_sans_light, FontWeight.Light),
         Font(R.font.x360_open_sans_regular, FontWeight.Normal),
         Font(R.font.x360_open_sans_semibold, FontWeight.SemiBold),
     )
 }
+
+/** A label as the dashboard writes it: as it is (lower case) on the 2012 one, with a capital on the 2008 one. */
+internal fun x360Words(text: String): String = if (xendroid.compose.ui.design.XdSkin.nxe) text.capitalized() else text
 
 /** Metro motion: a quick start and a long, soft settle. */
 internal val X360Ease = CubicBezierEasing(0.1f, 0.9f, 0.2f, 1f)
@@ -74,10 +86,11 @@ internal const val X360_FOCUS_SCALE = 1.08f
 @Composable
 internal fun x360Style(size: Dp, weight: FontWeight = FontWeight.Normal): TextStyle {
     val density = LocalDensity.current
-    return remember(size, weight, density) {
+    val family = X360Fonts.family
+    return remember(size, weight, density, family) {
         with(density) {
             TextStyle(
-                fontFamily = X360Fonts.family,
+                fontFamily = family,
                 fontWeight = weight,
                 fontSize = size.toSp(),
                 lineHeight = (size * 1.22f).toSp(),

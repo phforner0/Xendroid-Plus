@@ -362,7 +362,7 @@ private fun GamepadEditorContent(controller: GamepadController, onDone: () -> Un
                         .clickable(role = Role.Button) { collapsed = false }.padding(horizontal = 16.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(XdIcons.move, null, Modifier.size(16.dp), tint = c.acc)
+                    Icon(XdIcons.move, null, Modifier.size(16.dp), tint = c.accInk)
                     Text(stringResource(R.string.xd_te_tools), style = XdText.labelSm, color = c.fg)
                 }
             } else {

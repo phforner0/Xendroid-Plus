@@ -489,7 +489,7 @@ private fun PadBumper(m: X360Metrics, text: String, onClick: () -> Unit) {
 private fun SourceTab(m: X360Metrics, source: ArtSource, selected: Boolean, onRow: Boolean, modifier: Modifier, onClick: () -> Unit) {
     Column(
         modifier.height(m.px(64f))
-            .background(if (selected) X360Colors.green else Color.White)
+            .background(if (selected) X360Colors.green else X360Colors.field)
             .border(
                 if (selected && onRow) m.px(3f).coerceAtLeast(2.dp) else 1.dp,
                 if (selected && onRow) Color.White else if (selected) X360Colors.greenDeep else Color(0x26000000),
@@ -528,7 +528,7 @@ private fun PictureSlot(
         Box(
             Modifier.fillMaxWidth().height(height)
                 .graphicsLayer { scaleX = grow; scaleY = grow }
-                .background(Color(0xFFD5D9D8))
+                .background(GuideSpine)
                 .border(
                     if (focused) m.px(4f).coerceAtLeast(2.dp) else 1.dp,
                     if (focused) X360Colors.green else Color(0x30000000),
@@ -583,7 +583,7 @@ private fun PictureSlot(
 private fun KeyField(m: X360Metrics, value: String, reveal: Boolean, focused: Boolean, onOpen: () -> Unit, onToggle: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().height(m.px(46f))
-            .background(Color.White)
+            .background(X360Colors.field)
             .border(
                 if (focused) m.px(3f).coerceAtLeast(2.dp) else 1.dp,
                 if (focused) X360Colors.green else Color(0x30000000),
@@ -872,7 +872,7 @@ private fun ChoiceCard(
     Column(
         Modifier.width(w).height(h)
             .graphicsLayer { scaleX = grow; scaleY = grow }
-            .background(Color.White)
+            .background(X360Colors.field)
             .border(if (focused) m.px(4f).coerceAtLeast(2.dp) else 1.dp, if (focused) X360Colors.green else Color(0x26000000))
             .tap(onTap)
             .padding(m.px(6f)),

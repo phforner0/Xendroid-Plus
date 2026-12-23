@@ -240,7 +240,7 @@ private fun XdSheetBody(
             var bodyHeight by androidx.compose.runtime.remember { mutableStateOf(0.dp) }
             Column(modifier.fillMaxSize().background(sheetColor).tapOnly {}.then(navKeys).imePadding()) {
                 Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF2E3231)).statusBarsPadding()
+                    Modifier.fillMaxWidth().background(MetroBand).statusBarsPadding()
                         .padding(horizontal = side, vertical = 12.dp).heightIn(min = 60.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
                 ) {
@@ -260,7 +260,7 @@ private fun XdSheetBody(
                     verticalArrangement = Arrangement.spacedBy(pageGap),
                 ) { androidx.compose.runtime.CompositionLocalProvider(LocalPageBody provides bodyHeight) { content() } }
                 if (actions != null) Row(
-                    Modifier.fillMaxWidth().background(Color(0xFFD5D9D8)).navigationBarsPadding().padding(horizontal = side, vertical = 5.dp),
+                    Modifier.fillMaxWidth().background(MetroFoot).navigationBarsPadding().padding(horizontal = side, vertical = 5.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically,
                     content = actions,
                 )
@@ -287,7 +287,7 @@ private fun XdSheetBody(
                     if (headBand > 0f) {
                         // The band goes up with the page if it is scrolled, with the green rule along its foot.
                         val top = -scroll.value.toFloat()
-                        drawRect(Color(0xFF2E3231), topLeft = Offset(-reach, top), size = Size(size.width + 2 * reach, headBand))
+                        drawRect(MetroBand, topLeft = Offset(-reach, top), size = Size(size.width + 2 * reach, headBand))
                         drawRect(X360Colors.green, topLeft = Offset(-reach, top + headBand - 3.dp.toPx()), size = Size(size.width + 2 * reach, 3.dp.toPx()))
                     }
                 } else Modifier)
@@ -514,13 +514,13 @@ fun XdMenuItem(
                 .onFocusChanged { focused = it.isFocused || it.hasFocus }.focusMoveSound()
                 .background(if (lit) X360Colors.green else Color.Transparent)
                 .then(if (lit) Modifier else Modifier.drawBehind {
-                    drawLine(Color(0x24000000), Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
+                    drawLine(MetroHairline, Offset(0f, size.height - 1f), Offset(size.width, size.height - 1f), 1f)
                 })
                 .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
                 .padding(horizontal = 18.dp, vertical = if (detailInline) 6.dp else 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            if (lead != null) lead() else if (icon != null) Icon(icon, null, Modifier.size(26.dp), tint = if (lit) Color.White else tint ?: if (enabled) Color(0xFF4A4F4D) else c.fg3)
+            if (lead != null) lead() else if (icon != null) Icon(icon, null, Modifier.size(26.dp), tint = if (lit) Color.White else tint ?: if (enabled) MetroGlyph else c.fg3)
             val labelColor = if (lit) Color.White else tint ?: if (enabled) c.fg else c.fg3
             val labelStyle = x360Style(if (detailInline) 20.dp else 21.dp, if (lit) androidx.compose.ui.text.font.FontWeight.SemiBold else androidx.compose.ui.text.font.FontWeight.Normal)
             val detailColor = if (lit) Color.White.copy(alpha = 0.9f) else c.fg3
@@ -620,7 +620,7 @@ fun XdToastHost(state: XdToastState, modifier: Modifier = Modifier) {
                 Text(t.message, style = XdText.bodySm, color = c.toastFg, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false))
                 if (t.action != null) Text(
-                    t.action, style = XdText.labelSm.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), color = c.acc,
+                    t.action, style = XdText.labelSm.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold), color = c.accInk,
                     modifier = Modifier.clip(xdRound(6.dp)).clickable(role = Role.Button) { t.onAction?.invoke(); state.dismiss() }
                         .padding(horizontal = 8.dp, vertical = 6.dp),
                 )

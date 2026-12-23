@@ -110,7 +110,7 @@ fun XdGroupHeader(title: String, count: Int? = null, modifier: Modifier = Modifi
 /** Uppercase accent label above a title. */
 @Composable
 fun XdEyebrow(text: String, modifier: Modifier = Modifier, color: Color? = null) {
-    Text(text.uppercase(), style = XdText.eyebrow, color = color ?: Xd.colors.acc, modifier = modifier)
+    Text(text.uppercase(), style = XdText.eyebrow, color = color ?: Xd.colors.accInk, modifier = modifier)
 }
 
 /** Label/value pairs, values right-aligned. */
@@ -231,7 +231,7 @@ fun XdBadge(text: String, modifier: Modifier = Modifier, tone: BadgeTone = Badge
         BadgeTone.OK -> c.playable.copy(alpha = 0.16f) to c.playable
         BadgeTone.WARN -> c.ingame.copy(alpha = 0.16f) to c.ingame
         BadgeTone.ERROR -> c.nothing.copy(alpha = 0.18f) to c.errText
-        BadgeTone.ACCENT -> c.acc.copy(alpha = 0.18f) to c.acc
+        BadgeTone.ACCENT -> c.acc.copy(alpha = 0.18f) to c.accInk
         BadgeTone.NEW -> c.exposed.copy(alpha = 0.17f) to c.exposed
     }
     Row(

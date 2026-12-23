@@ -222,6 +222,13 @@ internal fun X360Guide(
             }
             .focusable(),
     ) {
+        if (xendroid.compose.ui.design.XdSkin.nxe) {
+            NxeGuideBlades(
+                m, profileName, profileLine, profilePicture, tabs, tab, item,
+                rise = { (1f - slide.value) * 24f }, onTab = { toTab(it) }, onChoose = { choose(it) },
+            )
+            return@Box
+        }
         val refW = if (m.portrait) 720f else 1280f
         val panelW = if (m.portrait) 680f else 720f
         val rowH = 46f
@@ -290,14 +297,14 @@ internal fun X360Guide(
 private const val GUIDE_NAME_TOP = 17f
 
 /** The lines a tab shows at most: the blade is as tall as its fullest tab. */
-private const val GUIDE_ROWS = 9
+internal const val GUIDE_ROWS = 9
 
-internal val GuidePaper = Color(0xFFE9ECEB)
-internal val GuideSpine = Color(0xFFD5D9D8)
+internal val GuidePaper: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF33424D) else Color(0xFFE9ECEB)
+internal val GuideSpine: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF28343D) else Color(0xFFD5D9D8)
 
 /** The blades either side of the open one, as the console's guide draws them: one flat blue-grey (read off its picture). */
-internal val GuideBlade = Color(0xFF4F5B67)
-private val GuideBladeEmpty = Color(0xFF2E3231)
+internal val GuideBlade: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFFBAC5CA) else Color(0xFF4F5B67)
+private val GuideBladeEmpty: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF28343D) else Color(0xFF2E3231)
 
 /** Upper-case first letter, as the guide writes its names (the rest of the dashboard writes them in lower case). */
 internal fun String.capitalized(): String = replaceFirstChar { it.uppercase() }
@@ -308,15 +315,19 @@ private val GUIDE_TITLE_LOWER_WORDS = setOf(
     "and", "or", "of", "in", "on", "to", "for", "the", "a", "an", "&",
 )
 
+/** Always in capitals, whatever the rest of the name does. */
+private val GUIDE_TITLE_ACRONYMS = setOf("dlc", "gpu", "fps", "hud")
+
 /** A blade's name as the console writes it: each word capitalized, except short connectors and prepositions mid-title. */
 internal fun String.titled(): String = split(' ').mapIndexed { i, w ->
     val lower = w.lowercase()
-    if (i == 0 || (w.length >= 3 && lower !in GUIDE_TITLE_LOWER_WORDS)) w.capitalized() else lower
+    if (lower in GUIDE_TITLE_ACRONYMS) w.uppercase()
+    else if (i == 0 || (w.length >= 3 && lower !in GUIDE_TITLE_LOWER_WORDS)) w.capitalized() else lower
 }.joinToString(" ").capitalized()
 
 /** The top of the blade: the guide's name, the player's tile in the middle, the ring and the time. */
 @Composable
-private fun GuideHead(m: X360Metrics, clock: String, profileName: String, profileLine: String, picture: Any?) {
+internal fun GuideHead(m: X360Metrics, clock: String, profileName: String, profileLine: String, picture: Any?) {
     val shade = Shadow(Color.Black.copy(alpha = 0.6f), Offset(0f, 2f), 4f)
     Box(Modifier.fillMaxWidth().height(m.px(64f)).padding(bottom = m.px(8f))) {
         Text(
@@ -451,7 +462,7 @@ internal fun GuideStrip(m: X360Metrics, label: String?, width: Float, readsUp: B
         contentAlignment = Alignment.TopCenter,
     ) {
         if (label != null) GuideVerticalText(
-            label.capitalized(), x360Style(m.px(fontPx).coerceAtLeast(11.dp), FontWeight.Normal), Color.White.copy(alpha = 0.85f), readsUp,
+            label.capitalized(), x360Style(m.px(fontPx).coerceAtLeast(11.dp), FontWeight.Normal), if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFF3D3D3D) else Color.White.copy(alpha = 0.85f), readsUp,
             modifier = Modifier.padding(top = m.px(GUIDE_NAME_TOP)),
         )
     }
@@ -494,7 +505,7 @@ internal fun GuideVerticalText(text: String, style: TextStyle, color: Color, rea
 
 /** The buttons along the foot: A and B (swapped where the menus are), and LB / RB for the tabs. */
 @Composable
-private fun GuideLegend(m: X360Metrics) {
+internal fun GuideLegend(m: X360Metrics) {
     val swap = LocalSwapConfirm.current
     Row(
         Modifier.fillMaxWidth().padding(top = m.px(12f)).padding(horizontal = m.px(18f), vertical = m.px(9f)),

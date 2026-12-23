@@ -90,7 +90,7 @@ import xendroid.compose.ui.x360.x360Style
 private const val GUIDE_ROWS = 9
 
 internal val GuideDanger = Color(0xFFC1372F)
-internal val GuideHairline = Color(0x24000000)
+internal val GuideHairline: Color get() = if (xendroid.compose.ui.design.XdSkin.nxe) Color(0x24FFFFFF) else Color(0x24000000)
 
 /**
  * The Xbox 360 Experience's in-game menu drawn as the console's Guide, the layout the dashboard's Guide
@@ -453,12 +453,12 @@ internal fun GuideLine(
             Modifier.fillMaxWidth().heightIn(min = m.px(46f)).padding(horizontal = m.px(14f), vertical = if (sub != null) m.px(6f) else 0.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(14f)),
         ) {
-            Icon(icon, null, Modifier.size(m.px(24f)), tint = if (selected) Color.White else Color(0xFF4A4F4D))
+            Icon(icon, null, Modifier.size(m.px(24f)), tint = if (selected) Color.White else xendroid.compose.ui.design.MetroGlyph)
             Column(Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(m.px(8f))) {
                     Text(
                         label.capitalized(), style = x360Style(m.px(20f).coerceAtLeast(12.dp), if (selected) FontWeight.SemiBold else FontWeight.Normal),
-                        color = if (danger && !selected) GuideDanger else ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = if (danger && !selected) (if (xendroid.compose.ui.design.XdSkin.nxe) Color(0xFFFF9C8F) else GuideDanger) else ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (own) GuideTag(m, selected)

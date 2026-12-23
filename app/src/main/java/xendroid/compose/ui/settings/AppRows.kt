@@ -47,7 +47,8 @@ import xendroid.compose.ui.design.XdSheetOption
 import xendroid.compose.ui.design.XdStepper
 import xendroid.compose.ui.design.XdSwitch
 import xendroid.compose.ui.x360.X360ExperienceStore
-import xendroid.compose.ui.x360.rememberX360Experience
+import xendroid.compose.ui.x360.InterfaceStyle
+import xendroid.compose.ui.x360.rememberInterfaceStyle
 import xendroid.compose.ui.theme.UiScale
 import xendroid.compose.ui.theme.UiScaleStore
 import xendroid.compose.ui.theme.UiScaling
@@ -80,30 +81,36 @@ fun InputModeOption() {
     }
 }
 
-/** Standard library look vs. the 2012 Xbox 360 Metro dashboard. */
+/** The interface style: the standard library, the 2012 Xbox 360 dashboard, or the New Xbox Experience of 2008. */
 @Composable
 fun X360ExperienceOption(showOpenDashboard: Boolean = true) {
     val context = LocalContext.current
     val nav = LocalXdNavigator.current
     val toast = LocalXdToast.current
-    val enabled = rememberX360Experience()
-    fun setMode(on: Boolean) {
-        if (on == enabled) return
-        if (nav.x360Available) nav.setX360(on, open = false) else X360ExperienceStore.setEnabled(context, on)
-        if (!on) {
+    val style = rememberInterfaceStyle()
+    fun apply(to: InterfaceStyle, open: Boolean = false) {
+        if (nav.x360Available) nav.setInterfaceStyle(to, open) else X360ExperienceStore.setStyle(context, to)
+    }
+    fun choose(to: InterfaceStyle) {
+        if (to == style) return
+        val before = style
+        apply(to)
+        if (to == InterfaceStyle.STANDARD) {
             toast.show(
                 context.getString(R.string.x360_switch_off_done),
                 context.getString(R.string.xd_undo),
-            ) {
-                if (nav.x360Available) nav.setX360(true, open = false) else X360ExperienceStore.setEnabled(context, true)
-            }
+            ) { apply(before) }
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val stack = XdLayout.shouldStackOptionRow(maxWidth.value)
         XdSheetOption(
             stringResource(R.string.x360_mode_title),
-            subtitle = stringResource(if (enabled) R.string.x360_mode_x360_sub else R.string.x360_mode_standard_sub),
+            subtitle = stringResource(when (style) {
+                InterfaceStyle.STANDARD -> R.string.x360_mode_standard_sub
+                InterfaceStyle.METRO -> R.string.x360_mode_x360_sub
+                InterfaceStyle.NXE -> R.string.x360_mode_nxe_sub
+            }),
             stack = stack,
         ) {
             Column(
@@ -112,16 +119,17 @@ fun X360ExperienceOption(showOpenDashboard: Boolean = true) {
             ) {
                 XdSegmented(
                     listOf(
-                        false to stringResource(R.string.x360_mode_standard),
-                        true to stringResource(R.string.x360_switch_label),
+                        InterfaceStyle.STANDARD to stringResource(R.string.x360_mode_standard),
+                        InterfaceStyle.METRO to stringResource(R.string.x360_mode_metro),
+                        InterfaceStyle.NXE to stringResource(R.string.x360_mode_nxe),
                     ),
-                    enabled,
-                    ::setMode,
+                    style,
+                    ::choose,
                 )
-                if (enabled && showOpenDashboard && nav.x360Available) {
+                if (style != InterfaceStyle.STANDARD && showOpenDashboard && nav.x360Available) {
                     XdButton(
                         stringResource(R.string.x360_mode_open),
-                        { nav.setX360(true, open = true) },
+                        { apply(style, open = true) },
                         size = XdButtonSize.SM,
                         kind = XdButtonKind.PRIMARY,
                     )

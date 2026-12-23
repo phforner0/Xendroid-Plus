@@ -293,7 +293,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         // The Xbox 360 Experience restyles every screen; the dashboard's own switch keeps it current.
-        xendroid.compose.ui.design.XdSkin.x360 = xendroid.compose.ui.x360.X360ExperienceStore.enabled(this)
+        xendroid.compose.ui.x360.X360ExperienceStore.applySkin(this)
 
        setContent {
             // Controller mode follows a controller connecting and disconnecting (Automatic).

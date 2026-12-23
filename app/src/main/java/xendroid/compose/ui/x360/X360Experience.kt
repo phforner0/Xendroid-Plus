@@ -12,6 +12,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.edit
 
 /**
+ * How the app looks: its standard library, the console's 2012 dashboard, or the New Xbox Experience
+ * of 2008. The last two are the Xbox 360 Experience: the same screens, tiles and actions, drawn as
+ * one dashboard or the other.
+ */
+enum class InterfaceStyle { STANDARD, METRO, NXE }
+
+/**
  * Whether the Xbox 360 Experience is on (Settings → Interface): the library shown as the console's
  * 2012 dashboard. Off by default; kept with the app's other looks (interface mode, size) in
  * "ui_look", so the choice holds from one session to the next.
@@ -20,6 +27,10 @@ object X360ExperienceStore {
     private const val PREFS = "ui_look"
     /** Whether the experience is on (left out of a backup of its customizations). */
     internal const val KEY = "x360_experience"
+    /** Which dashboard the experience is drawn as (left out of a backup too). */
+    internal const val STYLE_KEY = "x360_style"
+    private const val STYLE_NXE = "nxe"
+    private const val STYLE_METRO = "metro"
     private const val SOUNDS = "x360_sounds"
     private const val IN_GAME_GUIDE = "x360_ingame_guide"
 
@@ -55,10 +66,32 @@ object X360ExperienceStore {
             homeVisitDone = false; socialEntranceDone = false
         }
         prefs(context).edit { putBoolean(KEY, enabled) }
-        // Every screen takes the 2012 look with it (colours, words, corners, frames).
-        xendroid.compose.ui.design.XdSkin.x360 = enabled
+        applySkin(context)
     }
     fun isKey(key: String?): Boolean = key == KEY
+
+    /** The interface chosen; the experience turned on without a dashboard named (an earlier version did) is the 2012 one. */
+    fun style(context: Context): InterfaceStyle = when {
+        !enabled(context) -> InterfaceStyle.STANDARD
+        prefs(context).getString(STYLE_KEY, STYLE_METRO) == STYLE_NXE -> InterfaceStyle.NXE
+        else -> InterfaceStyle.METRO
+    }
+    fun setStyle(context: Context, style: InterfaceStyle) {
+        if (style != InterfaceStyle.STANDARD) prefs(context).edit {
+            putString(STYLE_KEY, if (style == InterfaceStyle.NXE) STYLE_NXE else STYLE_METRO)
+        }
+        setEnabled(context, style != InterfaceStyle.STANDARD)
+    }
+
+    /** Every screen takes the dashboard's look with it (colours, words, corners, frames). Also at the start of each activity. */
+    fun applySkin(context: Context) {
+        val style = style(context)
+        xendroid.compose.ui.design.XdSkin.nxeStyle = style == InterfaceStyle.NXE
+        xendroid.compose.ui.design.XdSkin.x360 = style != InterfaceStyle.STANDARD
+    }
+
+    /** The choice of interface itself, which a backup of the experience's customizations leaves alone. */
+    internal fun isChoice(key: String?): Boolean = key == KEY || key == STYLE_KEY
 
     /** The dashboard's sounds (on by default); they follow the media volume. */
     fun soundsEnabled(context: Context): Boolean = prefs(context).getBoolean(SOUNDS, true)
@@ -87,6 +120,23 @@ fun rememberX360Experience(): Boolean {
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     return enabled
+}
+
+/** The interface chosen, followed as it changes. */
+@Composable
+fun rememberInterfaceStyle(): InterfaceStyle {
+    val context = LocalContext.current
+    var style by remember { mutableStateOf(X360ExperienceStore.style(context)) }
+    DisposableEffect(context) {
+        val prefs = X360ExperienceStore.prefs(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || X360ExperienceStore.isChoice(key)) style = X360ExperienceStore.style(context)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        style = X360ExperienceStore.style(context)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return style
 }
 
 /** Whether the dashboard's sounds play, followed as it changes. */
