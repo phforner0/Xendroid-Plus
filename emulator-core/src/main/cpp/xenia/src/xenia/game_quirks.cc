@@ -599,6 +599,25 @@ static const Quirk kQuirks[] = {
     // for one frame (white bars at the lake, dark overlays in the cave).
     {0x4D5307F1, "shared_memory_preserve_gpu_writes", true,
      "CPU writes keep GPU-written memexport pages in guest memory"},
+    // Fable II's guest cores poll the time base (mftb) from timing loops:
+    // the ARM64 generic counter (CNTVCT_EL0) serves the 50 MHz guest tick
+    // without a clock_gettime syscall on every read.
+    {0x4D5307F1, "clock_source_raw", true,
+     "guest time base from the ARM64 counter, no clock_gettime per read"},
+    // Fable II's scene vertex shaders round sums and products toward zero in
+    // software (the Xenos behavior), spread over ~2M vertices a frame.
+    // Rounding to nearest instead (the host FPU's) took the fence scene from
+    // 49 to 55 fps with the same image - like Gears of War 3 below, a
+    // per-title choice validated visually.
+    {0x4D5307F1, "alu_round_toward_zero", false,
+     "vertex math rounds to nearest instead of software toward-zero"},
+    // Fable II executes ~2000 draws a frame and awaits a UMA resolve in the
+    // middle of it. Submitting the command stream every 450 draws lets the
+    // GPU start on each chunk while the rest is still being recorded; with the
+    // default 1300 the GPU idled about 1.2 ms a frame. Fence scene, 1100 MHz:
+    // 56 -> 59 fps (17.9 -> 16.7 ms), at the 60 fps limiter.
+    {0x4D5307F1, "vulkan_mid_frame_submission_draws", int64_t(450),
+     "submit every 450 draws so the GPU overlaps command recording"},
     // Spider-Man titles: screen-space / post-FX quads outside [0, 1] clip Z
     // require depth clamping rather than near/far clipping. Near plane clipping
     // drops the alpha some passes of Shattered Dimensions rely on (Xenia Edge
