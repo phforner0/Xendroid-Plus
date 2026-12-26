@@ -13889,7 +13889,9 @@ bool VulkanCommandProcessor::BeginSubmission(bool is_guest_command) {
 }
 
 bool VulkanCommandProcessor::CanEndSubmissionImmediately() const {
+  // With draws dropped until their pipelines are ready, ending it waits for none.
   return !submission_open_ || !pipeline_cache_ ||
+         !pipeline_cache_->AwaitsCreationAtSubmission() ||
          !pipeline_cache_->IsCreatingPipelines();
 }
 

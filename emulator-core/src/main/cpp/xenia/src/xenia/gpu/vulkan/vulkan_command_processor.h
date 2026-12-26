@@ -2024,8 +2024,8 @@ class VulkanCommandProcessor final : public CommandProcessor {
   bool SubmissionHasOutputForCpu() const;
   uint64_t GetInFlightSubmissionCount() const;
   // Checks if ending a submission right now would not cause potentially more
-  // delay than it would reduce - such as when there are unfinished graphics
-  // pipeline creation requests.
+  // delay than it would reduce - such as when it would wait for unfinished
+  // graphics pipeline creation requests.
   bool CanEndSubmissionImmediately() const;
   // Always inlined: VkAwaitSites attributes its waits to the callers.
   // |prime_drained_submissions| defaults to true for cold start / reset /

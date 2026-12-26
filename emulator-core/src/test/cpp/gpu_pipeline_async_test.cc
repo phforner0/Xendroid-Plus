@@ -306,6 +306,13 @@ void TestColdPipelineWaitWiring(const fs::path& vk_dir) {
   // Each frame has its own time, while recording and on the two replay paths.
   const std::string cp_cc =
       ReadSourceText(vk_dir / "vulkan_command_processor.cc");
+  // A submission that waits for no pipeline can end while some are created.
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(
+          cp_cc,
+          "bool VulkanCommandProcessor::CanEndSubmissionImmediately()"),
+      {"!pipeline_cache_->AwaitsCreationAtSubmission() ||",
+       "!pipeline_cache_->IsCreatingPipelines();"}));
   // The first draw of a depth-only shader waits for its own pipeline (#163).
   GPU_ASYNC_CHECK(HasInOrder(
       FunctionBody(cp_cc, "bool VulkanCommandProcessor::IssueDraw("),
