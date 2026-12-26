@@ -48,7 +48,11 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -315,7 +319,8 @@ private fun KeyCaptureSheet(label: String, current: String, onKey: (Int) -> Unit
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
     // One capture per sheet: a pad may send a trigger both as its L2/R2 key and as an axis.
     val taken = remember { booleanArrayOf(false) }
-    val down = remember { intArrayOf(0) }
+    val press = remember { KeyCapture() }
+    var unusable by remember { mutableStateOf(false) }
     val currentOnKey by rememberUpdatedState(onKey)
     fun take(key: Int) {
         if (taken[0]) return
@@ -349,12 +354,12 @@ private fun KeyCaptureSheet(label: String, current: String, onKey: (Int) -> Unit
                 .onKeyEvent { ev ->
                     val native = ev.nativeKeyEvent
                     // Taken as it is let go: the row behind this sheet would take the rest of the press for its own.
-                    if (ev.type == KeyEventType.KeyUp && down[0] == native.keyCode) take(SonyPadLayout.remapKeyEvent(native).keyCode)
+                    if (ev.type == KeyEventType.KeyUp && press.ends(native.keyCode)) take(SonyPadLayout.remapKeyEvent(native).keyCode)
                     if (ev.type != KeyEventType.KeyDown) return@onKeyEvent true
                     // Back from the phone itself (not a controller's Select) leaves without binding.
                     if (native.keyCode == AndroidKeyEvent.KEYCODE_BACK && !Gamepads.isController(InputDevice.getDevice(native.deviceId))) {
                         onDismiss()
-                    } else if (native.repeatCount == 0 && down[0] == 0) down[0] = native.keyCode
+                    } else if (!press.down(native.keyCode, native.repeatCount)) unusable = true
                     true
                 }
                 .padding(vertical = 10.dp),
@@ -366,6 +371,10 @@ private fun KeyCaptureSheet(label: String, current: String, onKey: (Int) -> Unit
             }
             Text(stringResource(R.string.km_waiting), style = XdText.label, color = Xd.colors.fg)
             Text(stringResource(R.string.km_now, current), style = XdText.small, color = Xd.colors.fg3)
+            if (unusable) {
+                Text(stringResource(R.string.xd_km_unusable), Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    style = XdText.small, color = Warn, textAlign = TextAlign.Center)
+            }
         }
     }
 }

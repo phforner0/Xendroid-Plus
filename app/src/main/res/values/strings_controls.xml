@@ -123,6 +123,7 @@
     <string name="xd_km_hint">Tap a button on the controller to give it a key, or pick it in the list.</string>
     <string name="xd_km_swap_note">For Nintendo-style controllers, with A on the right.</string>
     <string name="xd_km_also">also on another button</string>
+    <string name="xd_km_unusable">That button has no key code and can\'t be used. Press another one.</string>
     <string name="xd_km_leave_unbound">Leave without a key</string>
     <string name="xd_km_hint_pick">Choose the key</string>
     <string name="xd_km_cleared">%1$s: no key</string>

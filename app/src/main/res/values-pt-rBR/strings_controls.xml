@@ -123,6 +123,7 @@
     <string name="xd_km_hint">Toque num botão do controle para dar uma tecla a ele, ou escolha na lista.</string>
     <string name="xd_km_swap_note">Para controles no padrão da Nintendo, com o A à direita.</string>
     <string name="xd_km_also">também em outro botão</string>
+    <string name="xd_km_unusable">Esse botão não tem código de tecla e não pode ser usado. Aperte outro.</string>
     <string name="xd_km_leave_unbound">Deixar sem tecla</string>
     <string name="xd_km_hint_pick">Escolher a tecla</string>
     <string name="xd_km_cleared">%1$s: sem tecla</string>
