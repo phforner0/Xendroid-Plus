@@ -149,4 +149,45 @@
     <string name="adv_mode_always">Always</string>
     <string name="adv_mode_errors">After errors</string>
     <string name="adv_mode_never">Never</string>
+
+    <!-- A change being tested, and its answer -->
+    <string name="adv_testing_now">Being tested. Play for %1$d min or more in one go; the app compares afterwards.</string>
+    <string name="adv_test_busy">Another change is being tested in this game. Decide on it first, on the game\'s page.</string>
+    <string name="adv_h_testing">Being tested</string>
+    <string name="adv_h_answered">Your choice</string>
+    <string name="adv_v_better">It seems to have helped</string>
+    <string name="adv_v_worse">It seems to have made it worse</string>
+    <string name="adv_v_same">No clear difference</string>
+    <string name="adv_v_unclear">Could not tell</string>
+    <string name="adv_v_not_open">It did not open after the change</string>
+    <string name="adv_v_closed">It closed by itself after the change</string>
+    <string name="adv_v_opened">It opened after the change</string>
+    <string name="adv_v_numbers">Before: %1$s. Now: %2$s.</string>
+    <string name="adv_v_clean">%1$d min without closing. Before, it closed after %2$d min.</string>
+    <string name="adv_v_scene">You may have played another part of the game, so this is not proof.</string>
+    <string name="adv_keep">Keep it</string>
+    <string name="adv_undo_change">Undo the change</string>
+    <string name="adv_test_more">Keep testing</string>
+    <string name="adv_u_settings">Another setting is not the same as before the change.</string>
+    <string name="adv_u_driver">The GPU driver is not the one from before the change.</string>
+    <string name="adv_u_app">The app was updated during the test.</string>
+    <string name="adv_u_game">The game\'s version or patches are not the ones from before the change.</string>
+    <string name="adv_u_time">No session could be compared: they were short, or too different from the one before.</string>
+    <string name="adv_test">Test this change</string>
+    <string name="adv_testing_left">Being tested. %1$d min more without closing by itself and the app can tell.</string>
+    <string name="adv_testing_open">Being tested. Open the game; the app sees whether it starts.</string>
+    <string name="adv_line_testing">A change is being tested</string>
+    <string name="adv_line_answered">A test has an answer</string>
+    <string name="adv_v_sound">%1$.1f%% of the sound lost</string>
+    <string name="adv_v_hot">heat warning at minute %1$d</string>
+    <string name="adv_v_cool">no heat warning in %1$d min</string>
+    <string name="adv_u_short">%1$d min without closing, still too little to tell.</string>
+    <string name="adv_v_steady">%1$d%% of the time at a steady pace, low %2$d FPS</string>
+    <string name="adv_v_rise">battery %1$d °C warmer</string>
+    <string name="adv_v_slower">But it is slower. Before: %1$s. Now: %2$s.</string>
+    <string name="adv_v_compare">Compare in the same scene</string>
+    <string name="adv_v_again">It closed again, the same way as before.</string>
+    <string name="adv_u_unplayed">The game was not played during the test.</string>
+    <string name="adv_v_no_open">It did not open this time either.</string>
+    <string name="adv_test_over">This setting was changed since, so the test is over.</string>
 </resources>

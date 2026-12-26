@@ -8,6 +8,7 @@ import xendroid.compose.ui.ingame.BootTrapId.OVERRIDES
 import xendroid.compose.ui.ingame.BootTrapId.PATCHES
 import xendroid.compose.ui.ingame.BootTrapId.SHADER_CACHE
 import xendroid.compose.ui.ingame.BootTrapId.STOCK_ADRENO
+import xendroid.compose.ui.ingame.BootTrapId.TRIAL
 import xendroid.compose.ui.ingame.LaunchFailure.Kind
 
 class BootTrapAnalyzerTest {
@@ -249,9 +250,21 @@ class BootTrapAnalyzerTest {
         assertEquals(emptyList<BootTrap>(), offeredTraps(Kind.RECOVERY, traps, all))
     }
 
+    /** R13: a change being tested keeps one of the two places, after what the log names. */
+    @Test fun aChangeInTestKeepsAPlace() {
+        val traps = BootTrapAnalyzer.analyze(BootEvidence(Kind.OTHER, listOf(memoryLine), customDriver = true, resolutionScaleX = 2, changeInTest = true))
+        assertEquals(listOf(CUSTOM_DRIVER, HIGH_RESOLUTION, TRIAL), traps.map { it.id })
+        val all = BootTrapId.values().toSet()
+        assertEquals(listOf(CUSTOM_DRIVER, TRIAL), offeredTraps(Kind.OTHER, traps, all).map { it.id })
+        assertEquals("nothing to undo it with", listOf(CUSTOM_DRIVER, HIGH_RESOLUTION), offeredTraps(Kind.OTHER, traps, all - TRIAL).map { it.id })
+        assertEquals(listOf(TRIAL), BootTrapAnalyzer.analyze(BootEvidence(Kind.OTHER, changeInTest = true)).map { it.id })
+        assertEquals("it did open", emptyList<BootTrap>(), BootTrapAnalyzer.analyze(BootEvidence(Kind.OTHER, changeInTest = true, firstFrameShown = true)))
+    }
+
     /** One evidence per trap, each with a real log line of the failure that leads to it. */
     @Test fun eachTrapHasALogThatLightsIt() {
         val cases = mapOf(
+            TRIAL to BootEvidence(Kind.OTHER, listOf(lostLine), changeInTest = true),
             STOCK_ADRENO to BootEvidence(Kind.OTHER, listOf(lostLine), adrenoGpu = true),
             CUSTOM_DRIVER to BootEvidence(Kind.OTHER, listOf(lostLine), customDriver = true),
             HIGH_RESOLUTION to BootEvidence(Kind.OTHER, listOf(memoryLine), resolutionScaleX = 2),

@@ -34,6 +34,9 @@ import xendroid.compose.sessions.SessionFacts
 import xendroid.compose.sessions.SessionRun
 import xendroid.compose.sessions.Source
 import xendroid.compose.sessions.State
+import xendroid.compose.sessions.TrialEvent
+import xendroid.compose.sessions.TrialWatch
+import xendroid.compose.sessions.HelpTrial
 import xendroid.compose.sessions.Tried
 import xendroid.compose.sessions.Verdict
 import xendroid.compose.sessions.Why
@@ -56,6 +59,9 @@ class SessionReviewsTest {
         override var mode = SessionAdvice.Mode.ALWAYS
         override var quiet = false
         override var reviewed: String? = null
+        val answers = mutableMapOf<String, String>()
+        override fun answered(titleId: String) = answers[titleId]
+        override fun answered(titleId: String, answer: String) { answers[titleId] = answer }
         override val muted = mutableSetOf<String>()
         val shownAt = mutableMapOf<String, Long>()
         override fun lastPerformanceShown(titleId: String) = shownAt[titleId] ?: 0L
@@ -76,7 +82,9 @@ class SessionReviewsTest {
         override fun runs(): List<SessionRun> { looks++; onRuns(); return history }
         override fun facts(run: SessionRun, runs: List<SessionRun>) = SessionFacts(run)
         override suspend fun game(titleId: String?, path: String) = titleId to "Halo 3"
-        override fun shelf(titleId: String): HelpShelf = notebooks().let { HelpShelf(it.reconcile(titleId), it.undoable(titleId)) }
+        override fun shelf(titleId: String): HelpShelf = notebooks().let { HelpShelf(it.reconcile(titleId), it.standing(titleId)) }
+        override fun follow(runs: List<SessionRun>) { TrialWatch(notebooks(), ::facts).followAll { runs } }
+        override fun testing() = notebooks().testing()
         override fun advise(facts: SessionFacts, titleId: String, asBefore: Map<String, String?>, inForce: List<HelpEntry>): List<Finding> =
             fixed ?: SessionAdvice.of(facts, gameOf(settings.all(titleId), { null }, record, notebooks().help(titleId).tried, profile(), asBefore, inForce))
         override fun current(titleId: String, keys: Set<String>): Map<String, String?> = settings.read(titleId, keys)
@@ -89,6 +97,90 @@ class SessionReviewsTest {
 
     private fun look(phone: Phone, memory: Memory, keep: String? = null, now: Long = 1_000_000_000, pause: () -> Unit = {}) =
         runBlocking { lookForReview(phone, memory, keep, now) { pause() } }
+
+    // ---- the answer of a test ----
+
+    private val game1x = mapOf(SessionAdvice.SCALE_X to "1", SessionAdvice.SCALE_Y to "1")
+
+    private fun back(phone: Phone, memory: Memory, keep: String? = null) = runBlocking { lookBack(phone, memory, keep, 1_000_000_000) {} }
+
+    /** A test whose game did not open after the change, the latest session of the phone. */
+    private fun answered(): Phone {
+        settings.set(title, mapOf(SessionAdvice.SCALE_X to "2", SessionAdvice.SCALE_Y to "2"))
+        notebooks().apply(title, "scale-1x", game1x, listOf(SessionFacts(run("base").copy(moduleHashes = listOf("A"), changedSettings = emptyList())).digest()), trial = true)
+        val at = System.currentTimeMillis() + 60_000
+        return Phone(listOf(run("after", RunState.FAILED, "native crash", at).copy(opened = false)), listOf(buffer))
+    }
+
+    @Test fun theAnswerOfATestComesBeforeTheSession() {
+        val phone = answered()
+        val memory = Memory()
+        val shown = back(phone, memory) as TrialReview
+        assertEquals(Verdict.NOT_OPEN to "Halo 3", shown.entry.verdict to shown.name)
+        assertEquals("not two sheets for one session", "after", memory.reviewed)
+        assertEquals("the screen was recreated", shown.key, back(phone, memory, shown.key)?.key)
+        assertEquals("lost with its screen: it comes back", shown.key, back(phone, memory)?.key)
+        memory.answered(shown.titleId, shown.answer)
+        memory.answered("58410001", "another game's")
+        assertNull("closed: the game's page has it", back(phone, memory))
+        assertEquals(State.READY, notebooks().testing().single().second.state)
+    }
+
+    /** What was just played comes first, whichever file the phone lists first. */
+    @Test fun theAnswerOfTheLastSessionComesBeforeAnOlderOne() {
+        val phone = answered()
+        val memory = Memory()
+        for (other in listOf("00000001", "FFFFFFFE")) {
+            settings.set(other, mapOf(SessionAdvice.SCALE_X to "2", SessionAdvice.SCALE_Y to "2"))
+            val done = notebooks().apply(other, "scale-1x", game1x, listOf(SessionFacts(run("base").copy(moduleHashes = listOf("A"), changedSettings = emptyList())).digest()), trial = true)
+            notebooks().update(other, (done as Applied.Done).entry.id) { it.copy(state = State.READY, verdict = Verdict.INCONCLUSIVE, updatedAt = Long.MAX_VALUE - 1) }
+        }
+        val shown = back(phone, memory) as TrialReview
+        assertEquals(title to true, shown.titleId to shown.canUndo)
+    }
+
+    /** The driver it replaced was removed during the test. */
+    @Test fun anUndoWithNothingToPutBackIsNotOffered() {
+        settings.set(title, mapOf(SessionAdvice.DRIVER to "/turnip.so"))
+        notebooks().apply(title, "reset-game", mapOf(SessionAdvice.DRIVER to null), listOf(SessionFacts(run("base").copy(opened = false)).digest()), trial = true)
+        settings.gone = setOf("/turnip.so")
+        val failed = run("after", RunState.FAILED, "native crash", System.currentTimeMillis() + 60_000).copy(opened = false)
+        val shown = back(Phone(listOf(failed), listOf(crashed)), Memory()) as TrialReview
+        assertEquals(Verdict.NOT_OPEN to false, shown.entry.verdict to shown.canUndo)
+    }
+
+    /** The session after the one that answered has something of its own to say. */
+    @Test fun aLaterSessionIsStillLookedAt() {
+        val phone = answered()
+        val memory = Memory()
+        back(phone, memory)
+        val later = Phone(listOf(run("later", RunState.FAILED, "native crash", System.currentTimeMillis() + 120_000)) + phone.history, listOf(crashed))
+        val fresh = Memory()
+        val shown = back(later, fresh) as TrialReview
+        assertNull(fresh.reviewed)
+        fresh.answered(title, shown.answer)
+        assertEquals("later", (back(later, fresh) as SessionReview).run.runId)
+    }
+
+    @Test fun whoWantsNoSheetsGetsNoAnswerEither() {
+        val phone = answered()
+        for (quiet in listOf(Memory().apply { mode = SessionAdvice.Mode.NEVER }, Memory().apply { quiet = true })) assertNull(back(phone, quiet))
+        assertNull(back(phone, Memory().apply { muted += SessionAdvice.gameKey(title); reviewed = "after" }))
+        assertNull("decided meanwhile", back(phone, Memory(), "test:other"))
+    }
+
+    /** One test at a time: a sheet for what could not be applied would only get in the way. */
+    @Test fun whileATestWaitsOnlyErrorsBringTheSheetUp() {
+        settings.set(title, mapOf(SessionAdvice.SCALE_X to "2", SessionAdvice.SCALE_Y to "2"))
+        notebooks().apply(title, "scale-1x", game1x, listOf(SessionFacts(run("base").copy(moduleHashes = listOf("A"), changedSettings = emptyList())).digest()), trial = true)
+        val memory = Memory()
+        assertNull(look(Phone(listOf(run(state = RunState.ENDED, reason = "user exit")), listOf(buffer)), memory))
+        assertEquals("r1", memory.reviewed)
+        assertEquals(listOf(crashed), look(Phone(listOf(run()), listOf(crashed, buffer)), Memory())!!.advice)
+        assertEquals("the screen was recreated", listOf(crashed), look(Phone(listOf(run()), listOf(crashed, buffer)), Memory(), keep = "r1")!!.advice)
+        assertEquals("the sheet the test was started from", listOf(crashed.rule, buffer.rule, SessionAdvice.Rule.SCALE_DOWN),
+            look(Phone(listOf(run("base")), listOf(crashed, buffer)), Memory(), keep = "base")!!.advice.map { it.rule })
+    }
 
     // ---- S10, R16 ----
 

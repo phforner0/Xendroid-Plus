@@ -93,6 +93,7 @@ object SessionAdvicePrefs {
     fun reviewed(context: Context): String? = prefs(context).getString("reviewed", null)
     fun setReviewed(context: Context, runId: String) = prefs(context).edit { putString("reviewed", runId) }
 
+
     /** Rule ids, "rule@TITLE" and "game@TITLE" that do not show again. */
     fun muted(context: Context): Set<String> = prefs(context).getStringSet("muted", null).orEmpty().toSet()
     fun mute(context: Context, key: String) = prefs(context).edit { putStringSet("muted", muted(context) + key) }
@@ -110,6 +111,8 @@ object SessionAdvicePrefs {
         override var reviewed
             get() = reviewed(context)
             set(value) { if (value != null) setReviewed(context, value) }
+        override fun answered(titleId: String) = prefs(context).getString("answered@$titleId", null)
+        override fun answered(titleId: String, answer: String) = prefs(context).edit { putString("answered@$titleId", answer) }
         override val muted get() = muted(context)
         override fun lastPerformanceShown(titleId: String) = SessionAdvicePrefs.lastPerformanceShown(context, titleId)
         override fun performanceShown(titleId: String, at: Long) = SessionAdvicePrefs.performanceShown(context, titleId, at)
@@ -123,12 +126,14 @@ object SessionAdvicePrefs {
  * or every sheet can be told not to come back, and Settings → Interface sets when they show.
  */
 @Composable
-fun SessionAdviceHost(gameName: suspend (titleId: String?, path: String) -> Pair<String?, String?>) {
+fun SessionAdviceHost(onCompare: ((titleId: String) -> Unit)? = null, gameName: suspend (titleId: String?, path: String) -> Pair<String?, String?>) {
     val context = LocalContext.current
     AdviceHost(onReturn = {
         if (withContext(Dispatchers.IO) { runCatching { SessionReviews.settle(context) }.getOrDefault(false) }) HelpChanges.count++
-    }) { keep ->
+    }, onCompare = onCompare) { keep ->
         withContext(Dispatchers.IO) { runCatching { SessionReviews.look(context, gameName, keep) }.getOrNull() }
+            // The game's page may be open behind the sheet.
+            .also { if (it is TrialReview) HelpChanges.count++ }
     }
 }
 
@@ -137,24 +142,27 @@ fun SessionAdviceHost(gameName: suspend (titleId: String?, path: String) -> Pair
  * screen had. [onReturn] comes with each one, whatever there is to show and whoever wants to see it.
  */
 @Composable
-internal fun AdviceHost(onReturn: suspend () -> Unit = {}, look: suspend (keep: String?) -> SessionReview?) {
+internal fun AdviceHost(onReturn: suspend () -> Unit = {}, onCompare: ((titleId: String) -> Unit)? = null, look: suspend (keep: String?) -> Look?) {
     val scope = rememberCoroutineScope()
-    var review by remember { mutableStateOf<SessionReview?>(null) }
+    var review by remember { mutableStateOf<Look?>(null) }
     var looking by remember { mutableStateOf(false) }
-    // The run whose sheet is up: it survives the screen being recreated (a change of font size).
+    // The run (or test) whose sheet is up: it survives the screen being recreated (a change of font size).
     var onScreen by rememberSaveable { mutableStateOf<String?>(null) }
     val find by rememberUpdatedState(look)
     val returned by rememberUpdatedState(onReturn)
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, e ->
-            if (e == Lifecycle.Event.ON_RESUME) scope.launch { returned() }
-            if (e == Lifecycle.Event.ON_RESUME && review == null && !looking) {
+            if (e != Lifecycle.Event.ON_RESUME) return@LifecycleEventObserver
+            // First what changed meanwhile: an answer about a value the player has changed since is none.
+            val settled = scope.launch { returned() }
+            if (review == null && !looking) {
                 looking = true
                 scope.launch {
                     try {
+                        settled.join()
                         review = find(onScreen)
-                        onScreen = review?.run?.runId
+                        onScreen = review?.key
                     } finally {
                         looking = false
                     }
@@ -164,7 +172,12 @@ internal fun AdviceHost(onReturn: suspend () -> Unit = {}, look: suspend (keep: 
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
-    review?.let { r -> SessionAdviceSheet(r, onDismiss = { review = null; onScreen = null }) }
+    val leave = { review = null; onScreen = null }
+    when (val r = review) {
+        is SessionReview -> SessionAdviceSheet(r, onDismiss = leave)
+        is TrialReview -> TrialResultSheet(r, onDismiss = leave, onCompare = onCompare)
+        null -> {}
+    }
 }
 
 /** How the session ended, in the shown language: the core's own words are for the report. */
@@ -186,7 +199,7 @@ internal fun endingText(run: SessionRun): Int {
     }
 }
 
-private const val PRESS_GUARD_MS = 500L
+internal const val PRESS_GUARD_MS = 500L
 private val CONFIRM_KEYS = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonA, Key.Spacebar)
 
 /** Whether the focus has to be somewhere: for a controller, or a keyboard on the touch look. Touch shows none. Asked when it has to move. */
@@ -245,7 +258,7 @@ fun SessionAdviceSheet(
     val closeFocus = remember { FocusRequester() }
     val othersFocus = remember { FocusRequester() }
     val lessFocus = remember { FocusRequester() }
-    val offersChange = review.advice.firstOrNull()?.values?.isNotEmpty() == true
+    val offersChange = review.advice.firstOrNull()?.let { it.values.isNotEmpty() && (!review.testing || it.rule in review.applied) } == true
 
     // Seen only now that the player closes or decides: a sheet lost with its screen comes back.
     fun seen() = SessionReviews.seen(context, review)
@@ -344,7 +357,7 @@ fun SessionAdviceSheet(
 }
 
 internal val TOUCH_HEIGHT = Modifier.heightIn(min = 48.dp)
-private const val FOCUS_FRAMES = 3
+internal const val FOCUS_FRAMES = 3
 private const val CHANGE_LINES = 3
 
 /** A line of the sheet or of the card that does something. */
@@ -380,7 +393,10 @@ internal class AdviceWrites(initial: Map<SessionAdvice.Rule, String>) {
             runCatching {
                 if (entry == null) {
                     when (val result = withContext(Dispatchers.IO) { notebook.apply(f) }) {
-                        is Applied.Done -> applied[f.rule] = result.entry.id
+                        is Applied.Done -> {
+                            applied[f.rule] = result.entry.id
+                            if (result.entry.state == State.WAITING) said = f.rule to waitingSaid(result.entry)
+                        }
                         is Applied.Not -> said = f.rule to Said(notAppliedText(result.why))
                     }
                 } else {
@@ -409,7 +425,8 @@ internal class AdviceWrites(initial: Map<SessionAdvice.Rule, String>) {
 /** [said] with the names of the settings it is about. */
 @Composable
 internal fun saidText(said: Said): String =
-    if (said.settings.isEmpty()) stringResource(said.text)
+    if (said.minutes != null) stringResource(said.text, said.minutes)
+    else if (said.settings.isEmpty()) stringResource(said.text)
     else stringResource(said.text, said.settings.map { settingName(it) }.joinToString(", "))
 
 @Composable
@@ -430,7 +447,10 @@ internal fun AdviceCard(
 ) {
     val c = Xd.colors
     val done = f.rule in writes.applied
+    // One change at a time: another waits for the test to be decided.
+    val offered = f.values.isNotEmpty() && (done || !review.testing)
     val said = writes.said?.takeIf { it.first == f.rule }?.second
+    val tests = remember(f, review.facts) { review.tests(f) }
     // Apply and Undo take each other's place: the focus follows.
     val action = remember { FocusRequester() }
     val pressed = writes.last == f.rule
@@ -443,7 +463,7 @@ internal fun AdviceCard(
     val press = { if (held?.ready != false) onToggle() }
     val leaveTouchMode = rememberLeaveTouchMode()
     val keepsFocus = rememberKeepsFocus()
-    if (f.values.isNotEmpty() && (initial || pressed)) LaunchedEffect(done, Xd.controller) {
+    if (offered && (initial || pressed)) LaunchedEffect(done, Xd.controller) {
         if (!keepsFocus()) return@LaunchedEffect
         leaveTouchMode()
         repeat(FOCUS_FRAMES) { withFrameNanos { } }
@@ -463,12 +483,13 @@ internal fun AdviceCard(
             Text(line, style = XdText.labelSm, color = c.fg)
         if (done) XdBadge(stringResource(R.string.adv_applied), tone = BadgeTone.OK)
         said?.let { Text(saidText(it), style = XdText.note, color = c.fg) }
+        if (f.values.isNotEmpty() && !offered) Text(stringResource(R.string.adv_test_busy), style = XdText.note, color = c.fg2)
         // Without values it only explains.
-        if (f.values.isNotEmpty()) {
+        if (offered) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val place = TOUCH_HEIGHT.focusRequester(action).then(held?.keys ?: Modifier)
                 if (!done) {
-                    XdButton(stringResource(R.string.adv_apply), press, place, kind = XdButtonKind.PRIMARY, icon = XdIcons.check)
+                    XdButton(stringResource(if (tests) R.string.adv_test else R.string.adv_apply), press, place, kind = XdButtonKind.PRIMARY, icon = XdIcons.check)
                     if (onNotNow != null) XdButton(stringResource(R.string.adv_not_now), onNotNow, TOUCH_HEIGHT, kind = XdButtonKind.GHOST)
                 } else {
                     XdButton(stringResource(R.string.xd_undo), press, place, icon = XdIcons.reset)

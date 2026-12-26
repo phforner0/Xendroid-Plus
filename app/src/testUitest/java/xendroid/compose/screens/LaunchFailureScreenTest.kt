@@ -51,6 +51,8 @@ class LaunchFailureScreenTest {
                 trapActions = BootTrapId.values().associateWith { id -> { ran += id.name; Unit } },
                 turnipInstalled = turnip,
                 developer = developer,
+                trial = xendroid.compose.sessions.HelpEntry(id = "e", rule = "scale-1x", state = xendroid.compose.sessions.State.WAITING, appliedAt = 0, updatedAt = 0,
+                    change = listOf("x", "y").associate { "GPU|draw_resolution_scale_$it" to xendroid.compose.sessions.Change("2", "1") }),
             )
         }
         compose.waitForIdle()
@@ -104,6 +106,33 @@ class LaunchFailureScreenTest {
     @Test fun twoTrapsStandard() = twoTraps(false)
     @Test fun twoTrapsX360() = twoTraps(true)
     @Config(qualifiers = Phone.PORT) @Test fun twoTrapsPortrait() = twoTraps(false)
+
+    /** The change being tested is named, and undoing it is the likeliest way in when the log names nothing. */
+    private fun changeInTest(x360: Boolean) {
+        show(listOf(BootTrap(BootTrapId.TRIAL, false), BootTrap(BootTrapId.PATCHES, false)), x360)
+        assertTrue(compose.onAllNodes(androidx.compose.ui.test.hasText("2x \u2192 1x", substring = true)).fetchSemanticsNodes().isNotEmpty())
+        compose.onNodeWithText(text(R.string.launch_fail_undo_trial)).assertIsFocused().performClick()
+        assertEquals(listOf("TRIAL"), ran)
+    }
+
+    @Test fun changeInTestStandard() = changeInTest(false)
+    @Test fun changeInTestX360() = changeInTest(true)
+
+    /** The game was opened with a finger, and the controller is in the player's hands. */
+    @Test fun theFocusIsThereAfterATouch() {
+        compose.app(InputMode.CONTROLLER, touchMode = true) {
+            LaunchFailureScreen(LaunchFailure("boom", LaunchFailure.Kind.CORE, emptyList()), null, onBack = {}, onRetry = {}, onShareLogs = {})
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.host_try_again)).assertIsFocused()
+    }
+
+    @Test fun whatTheLogNamesComesBeforeTheChangeInTest() {
+        show(listOf(BootTrap(BootTrapId.STOCK_ADRENO, true), BootTrap(BootTrapId.TRIAL, false)))
+        compose.onNodeWithText(text(R.string.launch_fail_use_turnip)).assertIsFocused()
+        assertTrue(exists(text(R.string.launch_fail_undo_trial)))
+        assertTrue("undoing is not for one start only: the note is Turnip's", exists(text(R.string.launch_fail_once_note)))
+    }
 
     @Test fun lockedDataShowsNoTrap() {
         show(listOf(BootTrap(BootTrapId.PATCHES, false)), kind = LaunchFailure.Kind.BUSY)

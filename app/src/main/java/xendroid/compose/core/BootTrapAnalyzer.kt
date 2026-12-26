@@ -1,7 +1,7 @@
 package xendroid.compose.ui.ingame
 
 /** Known reasons for a game not to open, each with a one-tap fix on the failure screen. */
-enum class BootTrapId { STOCK_ADRENO, CUSTOM_DRIVER, HIGH_RESOLUTION, SHADER_CACHE, PATCHES, OVERRIDES }
+enum class BootTrapId { TRIAL, STOCK_ADRENO, CUSTOM_DRIVER, HIGH_RESOLUTION, SHADER_CACHE, PATCHES, OVERRIDES }
 
 data class BootEvidence(
     val kind: LaunchFailure.Kind,
@@ -17,6 +17,7 @@ data class BootEvidence(
     val driverChangedSinceCache: Boolean = false,
     val activePatches: Int = 0,
     val conflictingOverrides: Int = 0,            // game settings against the recommended profile
+    val changeInTest: Boolean = false,            // self-help is trying a change in this game
 )
 
 /** [direct]: the log or the failure kind names the cause; otherwise only the circumstances fit. */
@@ -93,6 +94,7 @@ object BootTrapAnalyzer {
         fun add(id: BootTrapId, applies: Boolean, direct: Boolean) {
             if (applies) traps += BootTrap(id, direct)
         }
+        add(BootTrapId.TRIAL, changeInTest && !firstFrameShown, direct = false)
         add(
             BootTrapId.STOCK_ADRENO,
             adrenoGpu && !customDriver && (kind == LaunchFailure.Kind.CORE || gpuFailure),
@@ -120,8 +122,12 @@ object BootTrapAnalyzer {
 
 /**
  * The traps the failure screen shows: those with a fix it can run, two at most (one sentence and
- * one button each). Locked game data ([LaunchFailure.Kind.BUSY], RECOVERY) shows none.
+ * one button each), one of them the change being tested when there is one. Locked game data ([LaunchFailure.Kind.BUSY], RECOVERY) shows none.
  */
 fun offeredTraps(kind: LaunchFailure.Kind, traps: List<BootTrap>, fixable: Set<BootTrapId>): List<BootTrap> =
     if (kind == LaunchFailure.Kind.BUSY || kind == LaunchFailure.Kind.RECOVERY) emptyList()
-    else traps.filter { it.id in fixable }.take(2)
+    else traps.filter { it.id in fixable }.let { fit ->
+        val trial = fit.firstOrNull { it.id == BootTrapId.TRIAL }
+        val two = fit.take(2)
+        if (trial == null || trial in two) two else listOf(two.first(), trial)
+    }

@@ -5,6 +5,7 @@ import android.text.format.DateUtils
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -33,7 +34,9 @@ import xendroid.compose.sessions.HelpEntry
 import xendroid.compose.sessions.SessionAdvice
 import xendroid.compose.sessions.SessionRun
 import xendroid.compose.sessions.Source
+import xendroid.compose.sessions.SessionCompare
 import xendroid.compose.sessions.State
+import xendroid.compose.sessions.TrialEvent
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdBadge
 import xendroid.compose.ui.design.XdButton
@@ -42,6 +45,7 @@ import xendroid.compose.ui.design.XdEyebrow
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdSheet
 import xendroid.compose.ui.design.XdRadius
+import xendroid.compose.ui.design.XdLink
 import xendroid.compose.ui.design.XdText
 import xendroid.compose.ui.design.focusRing
 import xendroid.compose.ui.design.rememberLeaveTouchMode
@@ -59,6 +63,8 @@ internal interface GameHelpSource {
     fun suggestions(run: SessionRun, titleId: String, name: String): SessionReview
     fun notebook(review: SessionReview): AdviceNotebook
     fun undo(titleId: String, entryId: String): HelpEntry?
+    /** What the player says to the answer of a test. */
+    fun decide(titleId: String, entryId: String, choice: TrialEvent): HelpEntry?
     fun muted(titleId: String): Boolean
     fun unmute(titleId: String)
 }
@@ -69,6 +75,7 @@ private class DeviceHelp(private val context: Context) : GameHelpSource {
     override fun suggestions(run: SessionRun, titleId: String, name: String) = reviewFor(sources, run, sources.runs(), titleId, name)
     override fun notebook(review: SessionReview) = SessionReviews.notebook(context, review)
     override fun undo(titleId: String, entryId: String) = GameHelps.store(context).undo(titleId, entryId)
+    override fun decide(titleId: String, entryId: String, choice: TrialEvent) = decideTest(context, titleId, entryId, choice)
     override fun muted(titleId: String) = SessionAdvice.gameKey(titleId) in SessionAdvicePrefs.muted(context)
     override fun unmute(titleId: String) = SessionAdvicePrefs.unmute(context, SessionAdvice.gameKey(titleId))
 }
@@ -77,6 +84,8 @@ private class DeviceHelp(private val context: Context) : GameHelpSource {
 private const val REVIEW = "review"
 private const val SEE_ALL = "all"
 private const val TURN_ON = "on"
+// The buttons of an answer go away together.
+private const val DECIDED = "decided"
 
 private class CardState(val shelf: HelpShelf?, val muted: Boolean)
 
@@ -86,7 +95,7 @@ private class CardState(val shelf: HelpShelf?, val muted: Boolean)
  * by itself. [newest]: the game's last session, after which the boot guard may have written here.
  */
 @Composable
-internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, source: GameHelpSource? = null, newest: String? = null) {
+internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, source: GameHelpSource? = null, newest: String? = null, onCompare: (() -> Unit)? = null) {
     val context = LocalContext.current
     val from = source ?: remember(context) { DeviceHelp(context.applicationContext) }
     val state by produceState<CardState?>(null, titleId, run?.runId, newest, HelpChanges.count) {
@@ -119,7 +128,7 @@ internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, sourc
     LaunchedEffect(shown) {
         val button = pressed ?: return@LaunchedEffect
         pressed = null
-        val still = if (button == TURN_ON) shown.muted else shown.shelf == null || button in shown.shelf.undoable
+        val still = if (button == DECIDED) false else if (button == TURN_ON) shown.muted else shown.shelf == null || button in shown.shelf.undoable
         if (still || !keepsFocus()) return@LaunchedEffect
         leaveTouchMode()
         repeat(3) { withFrameNanos { } }
@@ -153,6 +162,23 @@ internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, sourc
         }
     }
 
+    fun decide(entry: HelpEntry, choice: TrialEvent) {
+        if (busy) return
+        busy = true
+        said = null
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { from.decide(titleId, entry.id, choice) } }
+                .onSuccess { left ->
+                    said = decidedSaid(choice, left)
+                    // What the session suggests may be applied now.
+                    undone++
+                    changed(DECIDED)
+                }
+                .onFailure { said = Said(R.string.adv_save_failed) }
+            busy = false
+        }
+    }
+
     val rows = shown.shelf?.let { helpRows(it.help, it.undoable, it.stays) } ?: HelpRows(emptyList(), emptyList())
 
     // One of them always exists; with no button left it is the card itself.
@@ -166,7 +192,8 @@ internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, sourc
     @Composable
     fun Lines(lines: List<HelpRow>, onPage: Boolean) {
         for (row in lines) key(row.entry.id) {
-            HelpLine(row, asking = asking == row.entry.id, if (onPage) landing(row.entry.id) else Modifier, onUndo = { undo(row.entry) })
+            HelpLine(row, asking = asking == row.entry.id, if (onPage) landing(row.entry.id) else Modifier, onUndo = { undo(row.entry) },
+                onDecide = { decide(row.entry, it) }, onCompare = onCompare)
         }
     }
 
@@ -216,21 +243,23 @@ internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, sourc
 
 /** A change: from what to what, what came of it and, where the game still holds it, Undo. */
 @Composable
-private fun HelpLine(row: HelpRow, asking: Boolean, button: Modifier, onUndo: () -> Unit) {
+private fun HelpLine(row: HelpRow, asking: Boolean, button: Modifier, onUndo: () -> Unit, onDecide: (TrialEvent) -> Unit, onCompare: (() -> Unit)?) {
     val c = Xd.colors
     val context = LocalContext.current
     val entry = row.entry
-    val driver = entry.base.firstOrNull()?.takeIf { it.driverLoader == "custom" }?.driverLabel?.substringBefore(" \u00b7 ")
     Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        for (line in changeLines(entry.change.mapValues { it.value.wrote }, { entry.change[it]?.before }, driver, R.string.adv_h_change)) {
-            Text(line, style = XdText.labelSm, color = c.fg)
-        }
+        for (line in entryLines(entry)) Text(line, style = XdText.labelSm, color = c.fg)
         XdBadge(stringResource(row.label.text))
         Text(DateUtils.formatDateTime(context, entry.appliedAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH),
             style = XdText.tiny, color = c.fg3)
         if (entry.kept.isNotEmpty()) Text(saidText(Said(R.string.adv_undone_yours, entry.kept)), style = XdText.note, color = c.fg2)
         if (entry.toGlobal.isNotEmpty()) Text(stringResource(R.string.adv_undone_global), style = XdText.note, color = c.fg2)
-        if (row.canUndo) {
+        if (entry.state == State.WAITING) Text(saidText(waitingSaid(entry)), style = XdText.note, color = c.fg2)
+        if (entry.state == State.READY) {
+            TrialAnswer(entry)
+            TrialChoices(entry, button, canUndo = row.canUndo, onDecide = onDecide, onUndo = onUndo)
+            if (onCompare != null && !SessionCompare.aboutClosing(entry.rule)) SheetLine(stringResource(R.string.adv_v_compare), onCompare, icon = XdIcons.chevR)
+        } else if (row.canUndo) {
             if (asking) Text(stringResource(R.string.adv_h_guard_warn), style = XdText.note, color = c.fg)
             val action = when {
                 entry.source != Source.GUARD -> R.string.xd_undo
@@ -263,4 +292,20 @@ private fun Suggestions(from: GameHelpSource, run: SessionRun, titleId: String, 
         AdviceCard(f, shown, writes, initial = false, guard = null,
             onToggle = { writes.toggle(f, notebook, scope) { now -> shown = refreshed(shown, now, writes.touched) } }, onNotNow = null)
     }
+}
+
+/** On the overview: a change being tested, or its answer waiting, and the way to it. Nothing otherwise. */
+@Composable
+internal fun GameTestLine(titleId: String, newest: String?, onOpen: () -> Unit, source: GameHelpSource? = null) {
+    val context = LocalContext.current.applicationContext
+    val from = source ?: remember(context) { DeviceHelp(context) }
+    val test by produceState<HelpEntry?>(null, titleId, newest, HelpChanges.count) {
+        value = withContext(Dispatchers.IO) { runCatching { from.shelf(titleId).help.active }.getOrNull() }
+    }
+    val text = when (test?.state) {
+        State.WAITING -> R.string.adv_line_testing
+        State.READY -> R.string.adv_line_answered
+        else -> return
+    }
+    XdLink(stringResource(text), onOpen, TOUCH_HEIGHT.wrapContentHeight())
 }

@@ -168,7 +168,9 @@ class SessionFactsTest {
         assertEquals(0.5, d.generationShare, 1e-9)
         assertEquals(2, d.severeAtMinute)
         assertTrue(d.inBackground && d.opened == true && d.changedInGame == listOf("GPU|framerate_limit"))
-        assertEquals(600_000L, d.playedMs)
+        assertEquals("ten minutes open, half of them measured with a picture", 300_000L, d.playedMs)
+        assertEquals("twenty more with the screen locked", 300_000L, SessionFacts(r.copy(endedAt = r.endedAt!! + 1_200_000), null).digest().playedMs)
+        assertEquals("never measured", 1_800_000L, SessionFacts(r.copy(endedAt = r.endedAt!! + 1_200_000, performance = null), null).digest().playedMs)
     }
 
     @Test fun aRecordFromAnEarlierVersionIsNotMeasuredNeverZero() {

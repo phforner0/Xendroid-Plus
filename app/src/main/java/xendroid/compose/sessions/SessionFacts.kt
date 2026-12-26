@@ -131,9 +131,12 @@ data class SessionFacts(
             fpsLimits = p?.fpsLimits.orEmpty(), displayHz = p?.displayHz.orEmpty(), opened = run.opened,
             // The notebook keeps this: no path or name out of the core's own words.
             endState = run.state, endReason = run.endReason?.let(LogRedactor::redact),
-            inBackground = inBackground == true, playedMs = run.playedMs ?: 0, changedInGame = run.changedInGame.orEmpty(),
+            oneTime = run.oneTime, inBackground = inBackground == true, playedMs = played(p), changedInGame = run.changedInGame.orEmpty(),
         )
     }
+
+    /** A paused game, or one in the background, does not close: only its seconds with a picture count, when they were measured. */
+    private fun played(p: RunPerformance?): Long = (run.playedMs ?: 0).let { if (p == null) it else minOf(it, p.sampledSeconds.coerceAtLeast(1) * 1000L) }
 
     /** One key for the rest of the list, wherever each value came from (the game's or the global). */
     private fun otherSettings(): String? {

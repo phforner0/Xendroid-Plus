@@ -110,7 +110,7 @@ class GameHelpStoreTest {
     @Test fun oneChangeAtATime() {
         settings.set(game, at2x)
         val first = store().test1x().entry()
-        assertEquals(Applied.Not(NotApplied.BUSY), store().apply(game, "fps-30", mapOf(limit to "30"), base))
+        assertEquals(Applied.Not(NotApplied.TESTING), store().apply(game, "fps-30", mapOf(limit to "30"), base))
         assertNull(own()[limit])
         store().update(game, first.id) { it.copy(state = State.KEPT) }
         assertEquals(Applied.Not(NotApplied.ALREADY), store().test1x())

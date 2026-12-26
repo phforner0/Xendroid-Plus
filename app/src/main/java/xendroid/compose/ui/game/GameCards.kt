@@ -284,7 +284,7 @@ class GameCards(
                 }
             }
             // After "Share report" in the order, so the page keeps where it starts and how it steps.
-            if (helpTitle != null) key(helpTitle) { xendroid.compose.ui.advice.GameHelpCard(helpTitle, game.name, chosen, newest = run?.runId) }
+            if (helpTitle != null) key(helpTitle) { xendroid.compose.ui.advice.GameHelpCard(helpTitle, game.name, chosen, newest = run?.runId, onCompare = links.onCompare) }
         }
         if (choosing) RunsSheet(runs, chosen, onPick = { picked = it.runId; choosing = false }, onDismiss = { choosing = false })
     }
@@ -429,6 +429,9 @@ class GameCards(
         XdCard(title = stringResource(R.string.xd_lib_last_session), icon = XdIcons.chart, trailing = trailing) {
             PerfBody(full, run)
             if (!full && perf != null) XdLink(stringResource(R.string.xd_game_ov_perf_link), { onSection(GameSections.PERF) })
+            if (!full) xendroid.compose.ui.advice.titleIdOf(info?.titleId ?: game.titleId)?.let { title ->
+                xendroid.compose.ui.advice.GameTestLine(title, newest = run?.runId, onOpen = { onSection(GameSections.PERF) })
+            }
         }
     }
 

@@ -1038,7 +1038,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 runCatching {
                     val runs = xendroid.compose.sessions.SessionRuns.store()
                     runs.reconcile(xendroid.compose.sessions.SessionRuns.fates(applicationContext))
-                    runs.begin(origin, gameUri, BuildConfig.VERSION_NAME, Process.myPid()).runId
+                    runs.begin(origin, gameUri, BuildConfig.VERSION_NAME, Process.myPid(), oneTimeStart).runId
                 }.onFailure { Log.w(TAG, "Session run record unavailable", it) }.getOrNull()
             }
             recordEvent("boot", "run started", flush = true)
@@ -1450,6 +1450,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** U09: where this game was started from, read once (the run record and the way out). */
     private val origin by lazy { launchSource() }
+    /** The failure screen is undoing the change being tested. */
+    private var undoingTrial = false
+    /** Started with options for this time only. */
+    private val oneTimeStart: Boolean get() = !intent?.getStringArrayExtra(EXTRA_ONCE_ARGS).isNullOrEmpty() || intent?.getStringExtra(EXTRA_CHOSEN_ARGS) != null
 
     /** Leaves the way [GameExit] says for [origin]; the process ends in onDestroy. */
     private fun leave() {
@@ -1856,6 +1860,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         }
                                     } else null,
                                     traps = bootFix.value.traps,
+                                    trial = bootFix.value.trial,
                                     turnipInstalled = bootFix.value.turnip != null,
                                     developer = menuState.value.developer,
                                     trapActions = bootFix.value.let { fix ->
@@ -1868,6 +1873,23 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                                 tryAgain(once = listOf("--draw_resolution_scale_x=1", "--draw_resolution_scale_y=1"))
                                             }
                                             put(xendroid.compose.ui.ingame.BootTrapId.PATCHES) { tryAgain(once = listOf("--apply_patches=false")) }
+                                            fix.trial?.let { trial ->
+                                                put(xendroid.compose.ui.ingame.BootTrapId.TRIAL) {
+                                                    if (!undoingTrial) lifecycleScope.launch {
+                                                        undoingTrial = true
+                                                        val left = withContext(Dispatchers.IO) {
+                                                            runCatching { cacheTitleIdNow?.let { xendroid.compose.sessions.GameHelps.store(applicationContext).undo(it, trial.id) } }
+                                                                .onFailure { Log.w(TAG, "Undoing the change being tested failed", it) }
+                                                        }
+                                                        // The button said "undo": with the change still there the game is not opened.
+                                                        if (left.isSuccess && left.getOrNull()?.state != xendroid.compose.sessions.State.UNDOING) tryAgain()
+                                                        else {
+                                                            undoingTrial = false
+                                                            Toast.makeText(this@EmulatorHostActivity, R.string.adv_save_failed, Toast.LENGTH_LONG).show()
+                                                        }
+                                                    }
+                                                }
+                                            }
                                             fix.restore?.let { restore ->
                                                 put(xendroid.compose.ui.ingame.BootTrapId.OVERRIDES) {
                                                     lifecycleScope.launch {
@@ -1898,6 +1920,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         val traps: List<xendroid.compose.ui.ingame.BootTrap> = emptyList(),
         val turnip: String? = null,
         val restore: (() -> Unit)? = null,
+        val trial: xendroid.compose.sessions.HelpEntry? = null,
     )
 
     private val bootFix = mutableStateOf(BootFix())
@@ -2024,8 +2047,17 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 .firstOrNull { Regex("(?i)turnip|freedreno").containsMatchIn("${it.name} ${it.version}") }?.library?.absolutePath
         }.getOrNull()
 
+        // A file the core did not take says nothing of the change being tested, nor does a game that opened with it before
+        // or one started with options for this time only.
+        val trial = titleId?.takeIf { runId != null && !oneTimeStart && !xendroid.compose.sessions.SessionAdvice.fileFailed(launchFailure) }?.let {
+            runCatching {
+                val store = xendroid.compose.sessions.GameHelps.store(applicationContext)
+                store.reconcile(it).active?.takeIf { entry -> !entry.openedWith && entry.id in store.undoable(it) }
+            }.getOrNull()
+        }
+
         val evidence = xendroid.compose.ui.ingame.BootEvidence(
-            kind = kind, log = log,
+            kind = kind, log = log, changeInTest = trial != null,
             adrenoGpu = xendroid.compose.driver.DriverSuggestion.adrenoModel(gpu) != null,
             // driverFromConfig false: the core said which driver it tried (DRIVER = the custom one).
             customDriver = kind == xendroid.compose.ui.ingame.LaunchFailure.Kind.DRIVER ||
@@ -2037,7 +2069,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             activePatches = patches,
             conflictingOverrides = conflicts.size,
         )
-        return BootFix(xendroid.compose.ui.ingame.BootTrapAnalyzer.analyze(evidence), turnip, restore)
+        return BootFix(xendroid.compose.ui.ingame.BootTrapAnalyzer.analyze(evidence), turnip, restore, trial)
     }
 
     /** No Turnip installed: the Drivers area of the library. */
@@ -2295,8 +2327,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             recentExitReason = readRecentEmuExitReason(previousPending),
             // Only what the token and the sanitizer let through: refused options change nothing.
             launchArgs = acceptedLaunchArgs,
-            once = !intent?.getStringArrayExtra(EXTRA_ONCE_ARGS).isNullOrEmpty() ||
-                intent?.getStringExtra(EXTRA_CHOSEN_ARGS) != null,
+            once = oneTimeStart,
         )
         val notice = when (decision) {
             is ProfileBootGuard.RollbackDecision.RollbackTo -> {

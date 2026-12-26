@@ -150,4 +150,45 @@
     <string name="adv_mode_always">Sempre</string>
     <string name="adv_mode_errors">Só depois de erros</string>
     <string name="adv_mode_never">Nunca</string>
+
+    <!-- A change being tested, and its answer -->
+    <string name="adv_testing_now">Em teste. Jogue normalmente por %1$d min ou mais de uma vez só; o app compara depois.</string>
+    <string name="adv_test_busy">Outra mudança está em teste neste jogo. Decida sobre ela primeiro, na página do jogo.</string>
+    <string name="adv_h_testing">Em teste</string>
+    <string name="adv_h_answered">Você decide</string>
+    <string name="adv_v_better">Parece ter ajudado</string>
+    <string name="adv_v_worse">Parece ter piorado</string>
+    <string name="adv_v_same">Sem diferença clara</string>
+    <string name="adv_v_unclear">Não deu para concluir</string>
+    <string name="adv_v_not_open">Não abriu depois da mudança</string>
+    <string name="adv_v_closed">Fechou sozinho depois da mudança</string>
+    <string name="adv_v_opened">Abriu depois da mudança</string>
+    <string name="adv_v_numbers">Antes: %1$s. Agora: %2$s.</string>
+    <string name="adv_v_clean">%1$d min sem fechar. Antes, fechou depois de %2$d min.</string>
+    <string name="adv_v_scene">Você pode ter jogado outra parte do jogo; isto não é prova.</string>
+    <string name="adv_keep">Manter</string>
+    <string name="adv_undo_change">Desfazer a mudança</string>
+    <string name="adv_test_more">Continuar testando</string>
+    <string name="adv_u_settings">Outro ajuste não é o mesmo de antes da mudança.</string>
+    <string name="adv_u_driver">O driver de GPU não é o mesmo de antes da mudança.</string>
+    <string name="adv_u_app">O app foi atualizado durante o teste.</string>
+    <string name="adv_u_game">A versão ou os patches do jogo não são os mesmos de antes da mudança.</string>
+    <string name="adv_u_time">Nenhuma sessão deu para comparar: foram curtas ou diferentes demais da anterior.</string>
+    <string name="adv_test">Testar esta mudança</string>
+    <string name="adv_testing_left">Em teste. Faltam %1$d min de jogo sem fechar sozinho para o app concluir.</string>
+    <string name="adv_testing_open">Em teste. Abra o jogo; o app vê se ele inicia.</string>
+    <string name="adv_line_testing">Há uma mudança em teste</string>
+    <string name="adv_line_answered">Um teste tem resultado</string>
+    <string name="adv_v_sound">%1$.1f%% do som perdido</string>
+    <string name="adv_v_hot">aviso de calor no minuto %1$d</string>
+    <string name="adv_v_cool">nenhum aviso de calor em %1$d min</string>
+    <string name="adv_u_short">%1$d min sem fechar, ainda pouco para concluir.</string>
+    <string name="adv_v_steady">%1$d%% do tempo em ritmo estável, baixo %2$d FPS</string>
+    <string name="adv_v_rise">bateria %1$d °C mais quente</string>
+    <string name="adv_v_slower">Mas ficou mais lento. Antes: %1$s. Agora: %2$s.</string>
+    <string name="adv_v_compare">Comparar na mesma cena</string>
+    <string name="adv_v_again">Fechou de novo, do mesmo jeito que antes.</string>
+    <string name="adv_u_unplayed">O jogo não foi jogado durante o teste.</string>
+    <string name="adv_v_no_open">Também não abriu desta vez.</string>
+    <string name="adv_test_over">Este ajuste foi mudado depois, então o teste acabou.</string>
 </resources>

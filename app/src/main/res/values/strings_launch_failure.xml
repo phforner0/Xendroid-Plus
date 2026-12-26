@@ -7,6 +7,8 @@
     <string name="launch_fail_shader_cache">The saved shader cache may be damaged or from another driver.</string>
     <string name="launch_fail_patches">An active patch may stop this game from starting.</string>
     <string name="launch_fail_overrides">This game\'s settings differ from the recommended profile.</string>
+    <string name="launch_fail_trial">A change is being tested in this game: %1$s.</string>
+    <string name="launch_fail_undo_trial">Undo it and try again</string>
     <string name="launch_fail_use_turnip">Use the installed Turnip</string>
     <string name="launch_fail_open_drivers">Open Drivers</string>
     <string name="launch_fail_one_x">Try at 1x</string>

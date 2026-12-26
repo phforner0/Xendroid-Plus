@@ -30,8 +30,10 @@ sealed interface Applied {
 }
 
 enum class NotApplied {
-    /** Another change of this game is still being tested. */
+    /** Another change of this game is not finished. */
     BUSY,
+    /** The game has a test in progress: one at a time, or neither says anything. */
+    TESTING,
     /** The game already has these values. */
     ALREADY,
     /** Its settings changed at the same time, or one of them cannot be written. */
@@ -98,6 +100,14 @@ class GameHelpStore(
         return changed
     }
 
+    /** The games with a test (waiting for a session, or with its answer waiting for the player). */
+    fun testing(): List<Pair<String, HelpEntry>> = root.listFiles { f -> f.name.endsWith(JSON) }.orEmpty().mapNotNull { file ->
+        attempt {
+            if (!UNFINISHED.containsMatchIn(file.readText())) null
+            else name(file.name.removeSuffix(JSON)).let { title -> help(title).takeIf { !it.readOnly }?.active?.let { title to it } }
+        }
+    }
+
     /**
      * Changes the game's own values to [writes] (null: back to the global one). [base]: the
      * session that suggested it, then the earlier ones it compares with. [trial]: the change waits
@@ -112,6 +122,7 @@ class GameHelpStore(
         val loaded = settle(title)
         val help = loaded.help
         if (help.readOnly) return Applied.Not(NotApplied.NEWER)
+        if (help.active != null) return Applied.Not(NotApplied.TESTING)
         if (help.entries.any { !it.state.final }) return Applied.Not(NotApplied.BUSY)
         val before = values.read(title, writes.keys)
         val global = values.inherited(writes.keys)

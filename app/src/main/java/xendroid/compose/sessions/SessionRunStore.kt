@@ -59,6 +59,8 @@ data class SessionRun(
     /** Keys the player changed in the game's own menu during the session ("Section|name", or an
      *  app key), also the ones changed back since; null in older records. */
     val changedInGame: List<String>? = null,
+    /** Started with options for one time, by "Start with…" or the failure screen: not how the game is set. */
+    val oneTime: Boolean = false,
 ) {
     /** Time the title was actually running; null until it started. */
     val playedMs: Long? get() = runningAt?.let { start -> ((endedAt ?: lastSeenAt) - start).coerceAtLeast(0) }
@@ -141,11 +143,11 @@ class SessionRunStore(
     private fun write(run: SessionRun) = ArchiveFiles.atomicText(file(run.runId), json.encodeToString(run))
 
     /** Starts a run; the returned id is the handle for every later transition. */
-    fun begin(launchSource: String, gamePath: String, buildVersion: String, pid: Int): SessionRun = locked {
+    fun begin(launchSource: String, gamePath: String, buildVersion: String, pid: Int, oneTime: Boolean = false): SessionRun = locked {
         val now = clock()
         val run = SessionRun(runId = UUID.randomUUID().toString(), state = RunState.BEGIN,
             launchSource = launchSource.take(32), gamePath = gamePath.take(4096), buildVersion = buildVersion.take(128),
-            pid = pid, startedAt = now, lastSeenAt = now, changedInGame = emptyList())
+            pid = pid, startedAt = now, lastSeenAt = now, changedInGame = emptyList(), oneTime = oneTime)
         write(run)
         prune()
         run

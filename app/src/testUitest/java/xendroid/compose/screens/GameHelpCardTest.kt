@@ -51,6 +51,9 @@ import xendroid.compose.sessions.SessionAdvice
 import xendroid.compose.sessions.SessionRun
 import xendroid.compose.sessions.Source
 import xendroid.compose.sessions.State
+import xendroid.compose.sessions.HelpTrial
+import xendroid.compose.sessions.TrialEvent
+import xendroid.compose.sessions.Verdict
 import xendroid.compose.sessions.Why
 import xendroid.compose.settings.ConfigGameValues
 import xendroid.compose.settings.ConfigStore
@@ -65,6 +68,8 @@ import xendroid.compose.shots.screen
 import xendroid.compose.ui.advice.AdviceNotebook
 import xendroid.compose.ui.advice.GameHelpCard
 import xendroid.compose.ui.advice.GameHelpSource
+import xendroid.compose.ui.advice.GameTestLine
+import xendroid.compose.ui.advice.HelpChanges
 import xendroid.compose.ui.advice.HelpShelf
 import xendroid.compose.ui.advice.SessionReview
 import xendroid.compose.ui.design.InputMode
@@ -111,6 +116,12 @@ class GameHelpCardTest {
             undoable = undoable - entryId
             return entries.first { it.id == entryId }
         }
+        val decided = mutableListOf<TrialEvent>()
+        override fun decide(titleId: String, entryId: String, choice: TrialEvent): HelpEntry? {
+            decided += choice
+            entries = entries.map { if (it.id == entryId) HelpTrial.next(it, choice, 0) else it }
+            return entries.first { it.id == entryId }
+        }
         override fun muted(titleId: String) = muted
         override fun unmute(titleId: String) { muted = false }
     }
@@ -132,6 +143,41 @@ class GameHelpCardTest {
         source.entries = listOf(entry("back", State.CLOSED, Source.GUARD, listOf(Why.AUTO_REVERTED)))
         newest = "s"
         waitFor(R.string.adv_h_auto)
+    }
+
+    @Test fun aTestInProgressSaysSoAndCanBeUndone() {
+        val source = FakeHelp(listOf(entry("t", State.WAITING)), setOf("t"))
+        card(source)
+        waitFor(R.string.adv_h_testing)
+        node(R.string.adv_testing_now, 5).assertExists()
+        node(R.string.xd_undo).performScrollTo().performClick()
+        compose.waitUntil(5_000) { source.undone == listOf("t") }
+    }
+
+    @Test fun theOverviewLeadsToATestAndToNothingElse() {
+        var opened = 0
+        val source = FakeHelp(listOf(entry("t", State.READY).copy(verdict = Verdict.SAME)), setOf("t"))
+        compose.app(InputMode.TOUCH) { GameTestLine("4D5307E6", null, { opened++ }, source) }
+        waitFor(R.string.adv_line_answered)
+        node(R.string.adv_line_answered).performClick()
+        assertEquals(1, opened)
+        source.entries = listOf(entry("t", State.KEPT))
+        HelpChanges.count++
+        compose.waitUntil(5_000) { compose.onAllNodesWithText(text(R.string.adv_line_answered)).fetchSemanticsNodes().isEmpty() }
+    }
+
+    /** Closed without a choice on its sheet, the answer is still here to decide on. */
+    @Test fun anAnswerWaitsForTheChoice() {
+        val source = FakeHelp(listOf(entry("t", State.READY).copy(verdict = Verdict.BETTER)), setOf("t"))
+        card(source, InputMode.CONTROLLER)
+        waitFor(R.string.adv_v_better)
+        node(R.string.adv_undo_change).assertExists()
+        node(R.string.adv_test_more).assertExists()
+        node(R.string.adv_keep).performScrollTo().performClick()
+        waitFor(R.string.adv_h_kept)
+        assertEquals(listOf<TrialEvent>(TrialEvent.Keep), source.decided)
+        // The buttons went away: the focus is on what is left.
+        compose.onNodeWithText(text(R.string.adv_h_review)).assertIsFocused()
     }
 
     private fun text(id: Int, vararg args: Any) = Fixture.context.getString(id, *args)

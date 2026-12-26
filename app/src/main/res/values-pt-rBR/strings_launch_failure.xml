@@ -7,6 +7,8 @@
     <string name="launch_fail_shader_cache">O cache de shaders salvo pode estar danificado ou ser de outro driver.</string>
     <string name="launch_fail_patches">Um patch ativo pode estar impedindo o jogo de abrir.</string>
     <string name="launch_fail_overrides">Os ajustes deste jogo são diferentes do perfil recomendado.</string>
+    <string name="launch_fail_trial">Uma mudança está em teste neste jogo: %1$s.</string>
+    <string name="launch_fail_undo_trial">Desfazer e tentar de novo</string>
     <string name="launch_fail_use_turnip">Usar o Turnip instalado</string>
     <string name="launch_fail_open_drivers">Abrir Drivers</string>
     <string name="launch_fail_one_x">Tentar em 1x</string>

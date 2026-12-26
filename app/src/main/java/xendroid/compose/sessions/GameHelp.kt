@@ -89,7 +89,10 @@ data class SessionDigest(
     val opened: Boolean? = null,
     val endState: RunState = RunState.ENDED,
     val endReason: String? = null,
+    /** [SessionRun.oneTime]. */
+    val oneTime: Boolean = false,
     val inBackground: Boolean = false,
+    /** Without pauses, when the session was measured. */
     val playedMs: Long = 0,
     /** Changed in the game's own menu during the session: it answers for no test. */
     val changedInGame: List<String> = emptyList(),
@@ -111,6 +114,12 @@ data class HelpEntry(
     val cleanMs: Long = 0,
     /** Sessions since the change that did not serve to compare. */
     val ignored: Int = 0,
+    /** When the last session the test looked at started: each has its say once. */
+    val seenTo: Long = 0,
+    /** The game opened with the change at least once: a later failure is not its first. */
+    val openedWith: Boolean = false,
+    /** When the player asked to go on testing; 0 = never. */
+    val goneOnAt: Long = 0,
     val appliedAt: Long,
     val updatedAt: Long,
     /** Settings an undo left alone because the player had changed them. */
@@ -120,6 +129,9 @@ data class HelpEntry(
     /** False: applied with no test to follow, so it is kept at once. */
     val trial: Boolean = true,
 ) {
+    /** Since when its sessions count. */
+    val testedFrom: Long get() = maxOf(appliedAt, goneOnAt)
+
     /** What a session that ran with the change booted with for [key]; null = not known. */
     fun expected(key: String): String? = change[key]?.let { it.wrote ?: it.globalBefore }
 }

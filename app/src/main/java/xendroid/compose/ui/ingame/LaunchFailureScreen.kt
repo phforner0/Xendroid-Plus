@@ -42,6 +42,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import java.io.File
 import xendroid.compose.R
+import xendroid.compose.sessions.HelpEntry
+import xendroid.compose.ui.advice.FOCUS_FRAMES
+import xendroid.compose.ui.advice.entryLines
+import xendroid.compose.ui.advice.rememberKeepsFocus
+import xendroid.compose.ui.design.rememberLeaveTouchMode
+import androidx.compose.runtime.withFrameNanos
 import xendroid.compose.ui.design.CBackground
 import xendroid.compose.ui.design.CHints
 import xendroid.compose.ui.design.LocalSwapConfirm
@@ -103,6 +109,8 @@ fun LaunchFailureScreen(
     /** False: the stock-driver fix has no Turnip to switch to and opens the Drivers area. */
     turnipInstalled: Boolean = true,
     developer: Boolean = false,
+    /** The change being tested in the game, for [BootTrapId.TRIAL]. */
+    trial: HelpEntry? = null,
 ) {
     BackHandler(onBack = onBack)
     val actions = buildMap {
@@ -111,8 +119,8 @@ fun LaunchFailureScreen(
         putAll(trapActions)
     }
     val offered = offeredTraps(failure.kind, traps, actions.keys)
-    // The focus: the first fix whose cause the log names; else Try again (or the system driver below).
-    val direct = offered.firstOrNull()?.takeIf { it.direct }?.id
+    // The focus: the first fix whose cause the log names; else undoing a test; else Try again (or the system driver below).
+    val direct = (offered.firstOrNull()?.takeIf { it.direct } ?: offered.firstOrNull { it.id == BootTrapId.TRIAL })?.id
     var logOpen by rememberSaveable { mutableStateOf(developer) }
     val colors = rememberCoverColors(art)
     val first = remember { FocusRequester() }
@@ -146,11 +154,16 @@ fun LaunchFailureScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(failure.message, style = XdText.body, color = c.fg2)
                         if (failure.compatibilityMode) Text(stringResource(R.string.host_vulkan11_mode), style = XdText.note, color = c.warn)
-                        offered.forEach { trap -> Text(stringResource(causeText(trap.id)), style = XdText.body, color = c.fg) }
+                        offered.forEach { trap ->
+                            val cause = if (trap.id == BootTrapId.TRIAL) stringResource(R.string.launch_fail_trial, trial?.let { entryLines(it).joinToString("; ") }.orEmpty())
+                                else stringResource(causeText(trap.id))
+                            Text(cause, style = XdText.body, color = c.fg)
+                        }
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             val target = Modifier.heightIn(min = 48.dp)
                             offered.forEach { trap ->
                                 val label = when (trap.id) {
+                                    BootTrapId.TRIAL -> stringResource(R.string.launch_fail_undo_trial)
                                     BootTrapId.STOCK_ADRENO ->
                                         stringResource(if (turnipInstalled) R.string.launch_fail_use_turnip else R.string.launch_fail_open_drivers)
                                     BootTrapId.CUSTOM_DRIVER -> stringResource(R.string.xd_fail_system_driver)
@@ -187,7 +200,7 @@ fun LaunchFailureScreen(
                             XdButton(stringResource(R.string.menu_share_logs), onShareLogs, target, kind = XdButtonKind.GHOST, icon = XdIcons.share)
                             XdButton(stringResource(R.string.common_back), onBack, target, kind = XdButtonKind.GHOST)
                         }
-                        if (offered.any { it.id != BootTrapId.OVERRIDES && (it.id != BootTrapId.STOCK_ADRENO || turnipInstalled) && it.id != BootTrapId.SHADER_CACHE }) {
+                        if (offered.any { it.id != BootTrapId.OVERRIDES && it.id != BootTrapId.TRIAL && (it.id != BootTrapId.STOCK_ADRENO || turnipInstalled) && it.id != BootTrapId.SHADER_CACHE }) {
                             Text(stringResource(R.string.launch_fail_once_note), style = XdText.note, color = c.fg3)
                         }
                         if (offered.any { it.id == BootTrapId.OVERRIDES }) {
@@ -228,12 +241,20 @@ fun LaunchFailureScreen(
             }
         }
     }
-    LaunchedEffect(Unit) { runCatching { first.requestFocus() } }
+    val leaveTouchMode = rememberLeaveTouchMode()
+    val keepsFocus = rememberKeepsFocus()
+    LaunchedEffect(Unit) {
+        // The game may have been opened with a finger: in touch mode a controller would find no focus.
+        if (keepsFocus()) leaveTouchMode()
+        repeat(FOCUS_FRAMES) { withFrameNanos { } }
+        runCatching { first.requestFocus() }
+    }
 }
 
 private val AlertBand = Color(0xFFB3261E)
 
 private fun causeText(id: BootTrapId): Int = when (id) {
+    BootTrapId.TRIAL -> R.string.launch_fail_trial
     BootTrapId.STOCK_ADRENO -> R.string.launch_fail_stock_adreno
     BootTrapId.CUSTOM_DRIVER -> R.string.launch_fail_custom_driver
     BootTrapId.HIGH_RESOLUTION -> R.string.launch_fail_high_resolution

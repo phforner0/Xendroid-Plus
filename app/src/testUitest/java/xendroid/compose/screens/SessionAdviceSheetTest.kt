@@ -119,9 +119,9 @@ class SessionAdviceSheetTest {
     private fun sheet(
         vararg findings: Finding, mode: InputMode = InputMode.TOUCH, touchMode: Boolean = mode == InputMode.TOUCH,
         strip: SessionStrip? = null, run: SessionRun = run(), write: (Finding) -> Applied = { applied += it; Applied.Done(entry()) },
-        taken: () -> HelpEntry? = { entry(State.UNDONE) }, again: List<Finding>? = null,
+        taken: () -> HelpEntry? = { entry(State.UNDONE) }, again: List<Finding>? = null, testing: Boolean = false,
     ) {
-        val review = SessionReview(run, "4D5307E6", "Halo 3", findings.toList(), strip = strip, before = before)
+        val review = SessionReview(run, "4D5307E6", "Halo 3", findings.toList(), strip = strip, before = before, testing = testing)
         val book = notebook(write, taken) { again?.let { SessionReview(run, "4D5307E6", "Halo 3", it, before = before) } }
         compose.app(mode, touchMode = touchMode) {
             SessionAdviceSheet(review, onDismiss = { closed++ }, notebook = book)
@@ -425,6 +425,28 @@ class SessionAdviceSheetTest {
         }
         compose.waitForIdle()
         assertEquals(2, returns)
+    }
+
+    /** With a session to compare the next ones with, the button says so, and what comes next is said after it. */
+    @Test fun aChangeThatCanBeTestedSaysWhatItWaitsFor() {
+        val driver = Finding(SessionAdvice.Rule.SYSTEM_DRIVER, Certainty.LIKELY, listOf(Evidence("adv_r_crash_app")), values = mapOf(SessionAdvice.DRIVER to ""))
+        val fell = run(RunState.FAILED, "native crash").copy(buildVersion = xendroid.compose.BuildConfig.VERSION_NAME, moduleHashes = listOf("A"),
+            patchesKey = "0", changedSettings = emptyList(), opened = true)
+        sheet(driver, run = fell, write = { Applied.Done(entry(State.WAITING).copy(rule = "system-driver")) })
+        settle()
+        node(R.string.adv_apply).assertDoesNotExist()
+        node(R.string.adv_test).performScrollTo().performClick()
+        waitForText(R.string.adv_testing_left, 10)
+    }
+
+    /** One test at a time: what the session says is there, with nothing to press but Close. */
+    @Test fun whileAnotherChangeIsTestedNothingIsOffered() {
+        sheet(scale, mode = InputMode.CONTROLLER, touchMode = true, testing = true)
+        settle()
+        node(R.string.adv_test_busy).assertExists()
+        node(R.string.adv_apply).assertDoesNotExist()
+        node(R.string.adv_test).assertDoesNotExist()
+        node(R.string.common_close).assertIsFocused()
     }
 
     @Test fun aControllerStartsOnTheMainActionFromTouchMode() {

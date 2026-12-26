@@ -197,7 +197,7 @@ fun AppNavHost(
     ProvideXdNavigation(navigator, swapConfirm) {
     xendroid.compose.ui.x360.ProvideSettingsMove(screen, active = x360On.value && screen != null && screen != Routes.LIBRARY) {
     // Round 2: back from a session, what it suggests changing (when there is something).
-    xendroid.compose.ui.advice.SessionAdviceHost { titleId, path ->
+    xendroid.compose.ui.advice.SessionAdviceHost(onCompare = { title -> nav.navigate("${Routes.BENCHMARK}?title=$title") }) { titleId, path ->
         val games = runCatching { container.repository.cachedGames() }.getOrDefault(emptyList())
         val game = games.firstOrNull { titleId != null && it.titleId.equals(titleId, ignoreCase = true) } ?: games.firstOrNull { it.launchUri == path }
         game?.titleId to game?.name

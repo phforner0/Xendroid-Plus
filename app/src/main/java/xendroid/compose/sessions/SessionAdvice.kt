@@ -67,6 +67,10 @@ object SessionAdvice {
 
     /** How the host records a game file it could not open: no setting causes that. */
     private const val FILE_FAILED = "The emulator could not open the game's file"
+
+    /** The core did not take the file: nothing of the game's settings had a say. */
+    fun fileFailed(reason: String?): Boolean = reason.orEmpty().startsWith(FILE_FAILED)
+
     private const val CANCELLED = "cancelled while starting"
     /** Waited this long before giving up: it was not opening. */
     private const val GAVE_UP_MS = 30_000L
@@ -100,7 +104,7 @@ object SessionAdvice {
      * The guard was watching and never saw the game draw, and it failed or the player gave up
      * waiting. Never guessed from the seconds measured; a file that did not open is not this.
      */
-    fun didNotOpen(run: SessionRun): Boolean = run.opened == false && !run.endReason.orEmpty().startsWith(FILE_FAILED) &&
+    fun didNotOpen(run: SessionRun): Boolean = run.opened == false && !fileFailed(run.endReason) &&
         (run.state == RunState.FAILED || run.state == RunState.ENDED && run.endReason == CANCELLED &&
             (run.endedAt ?: run.lastSeenAt) - run.startedAt >= GAVE_UP_MS)
 
@@ -133,6 +137,14 @@ object SessionAdvice {
     /** [SessionRun.endReason] of a run the lost GPU ended, as the core, the report file or the exit code says it. */
     private fun gpuLost(reason: String?): Boolean = reason.orEmpty().contains("GPU device lost", ignoreCase = true)
 
+    /** The GPU was lost, or it fell in the driver or nobody knows where. */
+    fun driverMayAnswer(run: SessionRun): Boolean {
+        if (run.state != RunState.FAILED) return false
+        if (gpuLost(run.endReason)) return true
+        // Memory ran out: no other driver answers for that. A broken heap may be the driver's.
+        return CrashOrigin.of(run).let { it == CrashOrigin.DRIVER || it == CrashOrigin.UNKNOWN } && !CrashOrigin.outOfMemory(run)
+    }
+
     private fun driver(facts: SessionFacts): Finding? {
         val run = facts.run
         val custom = when (run.driver?.loader) {
@@ -141,11 +153,9 @@ object SessionAdvice {
             else -> !facts.effective(DRIVER).isNullOrEmpty()        // not reported: what it booted with
         }
         if (run.state != RunState.FAILED || !custom) return null
+        if (!driverMayAnswer(run)) return null
         val lost = gpuLost(run.endReason)
         val origin = CrashOrigin.of(run)
-        if (!lost && origin != CrashOrigin.DRIVER && origin != CrashOrigin.UNKNOWN) return null
-        // Memory ran out: no other driver answers for that. A broken heap may be the driver's.
-        if (!lost && CrashOrigin.outOfMemory(run)) return null
         // It falls on the phone's own driver too: changing it is no way out.
         if (facts.earlier.any { it.driverLoader == "system" && it.endState == RunState.FAILED &&
                 (gpuLost(it.endReason) || it.endReason.orEmpty().startsWith("native crash", ignoreCase = true)) }) return null
