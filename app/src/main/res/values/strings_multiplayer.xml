@@ -177,4 +177,5 @@
     <string name="mp_lobbies_unknown_reason">no response</string>
     <string name="mp_nat_unavailable">The network test is not available right now.</string>
     <string name="mp_nat_failed">The network test failed. Try again.</string>
+    <string name="mp_room_not_saved">Couldn\'t save the room on this device, so the game would open outside it. Free some storage and try again.</string>
 </resources>

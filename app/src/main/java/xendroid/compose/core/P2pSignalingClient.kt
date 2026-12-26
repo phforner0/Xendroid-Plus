@@ -167,7 +167,10 @@ class P2pSignalingClient(
                 .header("Authorization", "Bearer $token")
                 .delete()
                 .build()
-            client.newCall(req).execute().use { resp ->
+            val call = client.newCall(req)
+            // A courtesy to the others in the room: never worth a long wait.
+            call.timeout().timeout(LEAVE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            call.execute().use { resp ->
                 if (!resp.isSuccessful && resp.code != 404) {
                     throw IOException("HTTP ${resp.code}")
                 }
@@ -196,6 +199,8 @@ class P2pSignalingClient(
             ?: throw IllegalArgumentException("Invalid signaling server URL")
 
     companion object {
+        internal const val LEAVE_TIMEOUT_MS = 3_000L
+
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val sharedClient: OkHttpClient by lazy {

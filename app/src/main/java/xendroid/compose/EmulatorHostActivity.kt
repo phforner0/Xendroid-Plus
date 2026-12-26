@@ -1387,6 +1387,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private suspend fun joinStagedWorker() {
         val stagedWorker = xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext) ?: return
         if (!stagedWorker.isFor(runningTitleId())) {
+            // Dropped for good, so this device leaves it too, unless the loop is in it already.
+            xendroid.compose.core.unclaimedRoom(stagedWorker, workerToken) { it.token }
+                ?.let(xendroid.compose.core.StagedP2pWorkerStore::leave)
             xendroid.compose.core.StagedP2pWorkerStore.clear(applicationContext)
             return
         }
@@ -3746,19 +3749,17 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         workerStop.set(true)
         workerJob?.cancel()
         bridgeJob?.cancel()
-        val p2pLeaveThread = workerCoordinator?.let { coord ->
-            workerCoordinator = null
-            Thread {
-                runCatching {
-                    kotlinx.coroutines.runBlocking {
-                        kotlinx.coroutines.withTimeoutOrNull(800L) { coord.leave() }
-                    }
-                }
-            }.apply {
-                isDaemon = true
-                start()
-            }
-        }
+        // The room the loop is in, and one staged that it never took (the game did not open): the process
+        // dies below, so they are left on a thread joined with a deadline.
+        val coordinator = workerCoordinator.also { workerCoordinator = null }
+        val unclaimed = xendroid.compose.core.unclaimedRoom(
+            xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext), workerToken) { it.token }
+        val p2pLeaveThread = xendroid.compose.core.leaveOnThread(listOfNotNull(
+            coordinator?.let { joined -> suspend { joined.leave(); Unit } },
+            unclaimed?.let { room ->
+                suspend { xendroid.compose.core.P2pSignalingClient().leaveRoom(room.baseUrl, room.room, room.token); Unit }
+            },
+        ), 800L)
         xendroid.compose.core.StagedP2pWorkerStore.clear(applicationContext)
         xendroid.compose.core.LiveP2pBridgeStore.clearIfPid(applicationContext, android.os.Process.myPid())
         gameModeSignal.update(xendroid.compose.core.GamePhase.NONE)

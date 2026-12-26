@@ -1,6 +1,10 @@
 package xendroid.compose.core
 
 import android.content.Context
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -34,25 +38,29 @@ object StagedP2pWorkerStore {
     private fun fileFor(context: Context): File =
         File(context.applicationContext.filesDir, FILE_NAME)
 
-    fun save(context: Context, session: WorkerSession) {
-        runCatching {
-            val target = fileFor(context)
-            val tmp = File(target.parentFile, "$FILE_NAME.tmp")
-            val json = buildJsonObject {
-                put("base_url", session.baseUrl.trim())
-                put("room", SystemLink.normalizeRoomCode(session.room))
-                put("peer_id", session.peerId)
-                put("token", session.token)
-                put("virtual_ip", session.virtualIp)
-                put("is_host", session.isHost)
-                put("title_id", session.titleId)
-            }.toString()
-            tmp.writeText(json, Charsets.UTF_8)
-            if (!tmp.renameTo(target)) {
-                target.writeText(json, Charsets.UTF_8)
-                tmp.delete()
-            }
-        }
+    private val leaving = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** False when the session is not on disk: the game would open outside the room. */
+    fun save(context: Context, session: WorkerSession): Boolean = runCatching {
+        val json = buildJsonObject {
+            put("base_url", session.baseUrl.trim())
+            put("room", SystemLink.normalizeRoomCode(session.room))
+            put("peer_id", session.peerId)
+            put("token", session.token)
+            put("virtual_ip", session.virtualIp)
+            put("is_host", session.isHost)
+            put("title_id", session.titleId)
+        }.toString()
+        replaceFileText(fileFor(context), json)
+    }.getOrDefault(false)
+
+    /**
+     * Takes this device off the room's list. Best effort and off the caller's scope (the screen that
+     * asked may be gone); with no network it stays listed until the room itself expires, which the
+     * others' polls keep putting off.
+     */
+    fun leave(session: WorkerSession) {
+        leaving.launch { P2pSignalingClient().leaveRoom(session.baseUrl, session.room, session.token) }
     }
 
     fun load(context: Context): WorkerSession? = runCatching {

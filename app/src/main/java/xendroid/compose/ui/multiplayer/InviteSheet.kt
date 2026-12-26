@@ -44,8 +44,10 @@ import xendroid.compose.core.LiveInviteHandoff
 import xendroid.compose.core.LiveP2pBridgeStore
 import xendroid.compose.core.MultiplayerDesyncGuard
 import xendroid.compose.core.P2pSignalingClient
+import xendroid.compose.core.RoomEntry
 import xendroid.compose.core.StagedP2pWorkerStore
 import xendroid.compose.core.SystemLink
+import xendroid.compose.core.WorkerRoomHold
 import xendroid.compose.data.Game
 import xendroid.compose.settings.ConfigStore
 import xendroid.compose.ui.design.NoteTone
@@ -133,19 +135,18 @@ private fun InviteSession(
     var disablePatches by remember(report) { mutableStateOf(report?.hasPatchWarning == true) }
 
     val effects = object : InviteEffects {
-        /** This invite's room may be on disk. Set before it is written: a cancelled save still ends. */
-        private var staged = false
+        private val hold = WorkerRoomHold<StagedP2pWorkerStore.WorkerSession>(
+            unstage = { withContext(Dispatchers.IO) { StagedP2pWorkerStore.clear(context) } },
+            leave = { StagedP2pWorkerStore.leave(it) },
+        )
 
         override suspend fun joinWorkerRoom(room: SystemLink.JoinInvite.WorkerRoom): Boolean {
-            val failure = stageWorkerRoom(context, room) { staged = true }
+            val failure = stageWorkerRoom(context, room, hold)
             error = failure
             return failure == null
         }
 
-        override suspend fun discardRoom() {
-            if (staged) withContext(Dispatchers.IO) { StagedP2pWorkerStore.clear(context) }
-            staged = false
-        }
+        override suspend fun discardRoom() = hold.discard()
 
         override fun signalRunning(token: String) = sendToGame(context, EmulatorHostActivity.ACTION_APPLY_P2P_SIGNAL) {
             putExtra(EmulatorHostActivity.EXTRA_P2P_SIGNAL, token)
@@ -334,9 +335,13 @@ private suspend fun probe(context: Context, invite: SystemLink.JoinInvite, games
         )
     }
 
-/** Joins the Worker room and stages the session for `:emu` ([onSaving] just before); returns the message of a failure. */
+/** Joins the Worker room and stages the session for `:emu` through [hold]; returns the message of a failure. */
 @StringRes
-private suspend fun stageWorkerRoom(context: Context, invite: SystemLink.JoinInvite.WorkerRoom, onSaving: () -> Unit): Int? {
+private suspend fun stageWorkerRoom(
+    context: Context,
+    invite: SystemLink.JoinInvite.WorkerRoom,
+    hold: WorkerRoomHold<StagedP2pWorkerStore.WorkerSession>,
+): Int? {
     val (server, mac, hasIpv6) = withContext(Dispatchers.IO) {
         val url = invite.signalingUrl?.trim()?.takeIf { it.isNotEmpty() } ?: runCatching {
             val handle = ConfigStore(context.applicationContext).openLiveSnapshot()
@@ -349,30 +354,34 @@ private suspend fun stageWorkerRoom(context: Context, invite: SystemLink.JoinInv
         Triple(url, SystemLink.macAddress(context), SystemLink.collectLocalInterfaceAddresses().any { it.isIpv6 })
     }
     if (server.isEmpty()) return R.string.invite_no_server
-    val joined = P2pSignalingClient().joinRoom(
-        baseUrl = server,
-        roomCode = invite.room,
-        mac = mac,
-        titleId = invite.titleId,
-        natType = "unknown",
-        hasIpv6 = hasIpv6,
-    ).getOrNull() ?: return R.string.invite_join_failed
-    withContext(Dispatchers.IO) {
-        onSaving()
-        StagedP2pWorkerStore.save(
-            context,
-            StagedP2pWorkerStore.WorkerSession(
+    val entry = hold.enter(
+        join = {
+            P2pSignalingClient().joinRoom(
                 baseUrl = server,
-                room = invite.room,
-                peerId = joined.peerId,
-                token = joined.token,
-                virtualIp = joined.virtualIp,
-                isHost = false,
-                titleId = invite.titleId.orEmpty(),
-            ),
-        )
+                roomCode = invite.room,
+                mac = mac,
+                titleId = invite.titleId,
+                natType = "unknown",
+                hasIpv6 = hasIpv6,
+            ).getOrNull()?.let { joined ->
+                StagedP2pWorkerStore.WorkerSession(
+                    baseUrl = server,
+                    room = invite.room,
+                    peerId = joined.peerId,
+                    token = joined.token,
+                    virtualIp = joined.virtualIp,
+                    isHost = false,
+                    titleId = invite.titleId.orEmpty(),
+                )
+            }
+        },
+        save = { session -> withContext(Dispatchers.IO) { StagedP2pWorkerStore.save(context, session) } },
+    )
+    return when (entry) {
+        RoomEntry.STAGED -> null
+        RoomEntry.JOIN_FAILED -> R.string.invite_join_failed
+        RoomEntry.NOT_SAVED -> R.string.mp_room_not_saved
     }
-    return null
 }
 
 private fun sendToGame(context: Context, action: String, extras: Intent.() -> Unit) {

@@ -177,4 +177,5 @@
     <string name="mp_lobbies_unknown_reason">sem resposta</string>
     <string name="mp_nat_unavailable">O teste de rede não está disponível agora.</string>
     <string name="mp_nat_failed">O teste de rede falhou. Tente de novo.</string>
+    <string name="mp_room_not_saved">Não foi possível salvar a sala neste aparelho, e o jogo abriria fora dela. Libere espaço e tente de novo.</string>
 </resources>

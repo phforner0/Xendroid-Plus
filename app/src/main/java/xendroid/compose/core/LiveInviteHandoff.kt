@@ -27,7 +27,7 @@ interface InviteEffects {
     /** Joins the Worker room and stages it for `:emu`; false when that failed. */
     suspend fun joinWorkerRoom(room: SystemLink.JoinInvite.WorkerRoom): Boolean
 
-    /** Takes back the room [joinWorkerRoom] staged, if it got that far: no other game may find it. */
+    /** Takes back the room [joinWorkerRoom] entered, if it got that far: unstaged, so no other game finds it, and left. */
     suspend fun discardRoom()
 
     /** Hands a P2P token to the running game and brings it to the front. */
@@ -111,7 +111,7 @@ object LiveInviteHandoff {
 
     /**
      * Does what the main button promised; false when nothing was started (the sheet stays). Short of
-     * that, failed or cancelled at any point, no room is left staged.
+     * that, failed or cancelled at any point, no room is left staged or joined.
      */
     suspend fun perform(
         handoff: InviteHandoff,

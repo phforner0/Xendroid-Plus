@@ -1,5 +1,6 @@
 package xendroid.compose.multiplayer
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -176,6 +177,17 @@ class MultiplayerP2pTest {
 
             client.leaveRoom(server.baseUrl, "AB23CD", joined.token).getOrThrow()
             assertEquals("Bearer tok-2", server.requests.last { it.path.endsWith("/signal") }.headers["authorization"])
+        }
+    }
+
+    @Test fun leavingGivesUpQuicklyOnAServerThatNeverAnswers() = runBlocking {
+        // Accepts the connection and says nothing: only the call's own deadline ends it.
+        ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { silent ->
+            val start = System.nanoTime()
+            val result = P2pSignalingClient().leaveRoom("http://127.0.0.1:${silent.localPort}", "AB23CD", "tok")
+            val took = (System.nanoTime() - start) / 1_000_000
+            assertTrue(result.isFailure)
+            assertTrue("took $took ms", took < P2pSignalingClient.LEAVE_TIMEOUT_MS + 2_000)
         }
     }
 

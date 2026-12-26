@@ -57,6 +57,9 @@ import xendroid.compose.core.NatProbeResult
 import xendroid.compose.core.P2pSignalingClient
 import xendroid.compose.core.StagedP2pInviteStore
 import xendroid.compose.core.StagedP2pWorkerStore
+import xendroid.compose.core.RoomEntry
+import xendroid.compose.core.WorkerRoomHold
+import xendroid.compose.core.sessionToLeave
 import xendroid.compose.core.SystemLink
 import xendroid.compose.core.XeniaWebServicesClient
 import xendroid.compose.data.Game
@@ -374,6 +377,9 @@ fun MultiplayerScreen(
         }
     }
 
+    // Nothing to unstage: the save does not suspend, so a room that did not end staged was not written.
+    fun workerRoomHold() = WorkerRoomHold<StagedP2pWorkerStore.WorkerSession>(unstage = {}, leave = StagedP2pWorkerStore::leave)
+
     fun createWorkerRoom() {
         if (signalingUrl.isBlank()) {
             workerStatus = NoteTone.WARN to context.getString(R.string.mp_p2p_worker_missing_url)
@@ -384,42 +390,47 @@ fun MultiplayerScreen(
                 val hasV6 = withContext(Dispatchers.IO) {
                     SystemLink.collectLocalInterfaceAddresses().any { it.isIpv6 }
                 }
-                val res = signalingClient.createRoom(
-                    baseUrl = signalingUrl,
-                    mac = mac,
-                    titleId = selectedP2pGame?.titleId ?: filterTitleId,
-                    natType = natResult?.natType ?: "unknown",
-                    hasIpv6 = hasV6,
+                var failure: Throwable? = null
+                var session: StagedP2pWorkerStore.WorkerSession? = null
+                // Closing the screen while the server answers leaves the room it made.
+                val entry = workerRoomHold().enterOrDiscard(
+                    join = {
+                        signalingClient.createRoom(
+                            baseUrl = signalingUrl,
+                            mac = mac,
+                            titleId = selectedP2pGame?.titleId ?: filterTitleId,
+                            natType = natResult?.natType ?: "unknown",
+                            hasIpv6 = hasV6,
+                        ).onFailure { failure = it }.getOrNull()?.let { created ->
+                            StagedP2pWorkerStore.WorkerSession(
+                                baseUrl = signalingUrl,
+                                room = created.room,
+                                peerId = created.peerId,
+                                token = created.token,
+                                virtualIp = created.virtualIp,
+                                isHost = true,
+                                // No title: a room made here is for the game opened next, whichever is picked by then.
+                            )
+                        }.also { session = it }
+                    },
+                    save = { StagedP2pWorkerStore.save(context, it) },
                 )
                 workerBusy = false
-                res.onSuccess { created ->
-                    workerRoomActive = created.room
-                    workerPeerToken = created.token
+                val made = session
+                if (entry == RoomEntry.STAGED && made != null) {
+                    workerRoomActive = made.room
+                    workerPeerToken = made.token
                     workerSinceSeq = 0L
-                    StagedP2pWorkerStore.save(
-                        context,
-                        StagedP2pWorkerStore.WorkerSession(
-                            baseUrl = signalingUrl,
-                            room = created.room,
-                            peerId = created.peerId,
-                            token = created.token,
-                            virtualIp = created.virtualIp,
-                            isHost = true,
-                            // No title: a room made here is for the game opened next, whichever is picked by then.
-                        ),
-                    )
-                    setText("Network|systemlink_room", created.room)
+                    setText("Network|systemlink_room", made.room)
                     enableSystemLinkConfig("p2p")
                     workerStatus = NoteTone.INFO to context.getString(
                         R.string.mp_p2p_worker_room_ready,
-                        created.room,
-                        created.virtualIp,
+                        made.room,
+                        made.virtualIp,
                     )
-                }.onFailure { err ->
-                    workerStatus = NoteTone.WARN to context.getString(
-                        R.string.mp_p2p_worker_err,
-                        err.message ?: "error",
-                    )
+                } else {
+                    workerStatus = NoteTone.WARN to if (entry == RoomEntry.NOT_SAVED) context.getString(R.string.mp_room_not_saved)
+                    else context.getString(R.string.mp_p2p_worker_err, failure?.message ?: "error")
                 }
             }
         }
@@ -441,43 +452,49 @@ fun MultiplayerScreen(
                 val hasV6 = withContext(Dispatchers.IO) {
                     SystemLink.collectLocalInterfaceAddresses().any { it.isIpv6 }
                 }
-                val res = signalingClient.joinRoom(
-                    baseUrl = url,
-                    roomCode = normRoom,
-                    mac = mac,
-                    titleId = selectedP2pGame?.titleId ?: filterTitleId,
-                    natType = natResult?.natType ?: "unknown",
-                    hasIpv6 = hasV6,
+                var failure: Throwable? = null
+                var session: StagedP2pWorkerStore.WorkerSession? = null
+                var peers: List<P2pSignalingClient.PeerSummary> = emptyList()
+                val entry = workerRoomHold().enterOrDiscard(
+                    join = {
+                        signalingClient.joinRoom(
+                            baseUrl = url,
+                            roomCode = normRoom,
+                            mac = mac,
+                            titleId = selectedP2pGame?.titleId ?: filterTitleId,
+                            natType = natResult?.natType ?: "unknown",
+                            hasIpv6 = hasV6,
+                        ).onFailure { failure = it }.getOrNull()?.let { joined ->
+                            peers = joined.peers
+                            StagedP2pWorkerStore.WorkerSession(
+                                baseUrl = url,
+                                room = normRoom,
+                                peerId = joined.peerId,
+                                token = joined.token,
+                                virtualIp = joined.virtualIp,
+                                isHost = false,
+                            )
+                        }.also { session = it }
+                    },
+                    save = { StagedP2pWorkerStore.save(context, it) },
                 )
                 workerBusy = false
-                res.onSuccess { joined ->
+                val entered = session
+                if (entry == RoomEntry.STAGED && entered != null) {
                     workerRoomActive = normRoom
-                    workerPeerToken = joined.token
+                    workerPeerToken = entered.token
                     workerSinceSeq = 0L
-                    workerPeers = joined.peers
-                    StagedP2pWorkerStore.save(
-                        context,
-                        StagedP2pWorkerStore.WorkerSession(
-                            baseUrl = url,
-                            room = normRoom,
-                            peerId = joined.peerId,
-                            token = joined.token,
-                            virtualIp = joined.virtualIp,
-                            isHost = false,
-                        ),
-                    )
+                    workerPeers = peers
                     setText("Network|systemlink_room", normRoom)
                     enableSystemLinkConfig("p2p")
                     workerStatus = NoteTone.INFO to context.getString(
                         R.string.mp_p2p_worker_room_ready,
                         normRoom,
-                        joined.virtualIp,
+                        entered.virtualIp,
                     )
-                }.onFailure { err ->
-                    workerStatus = NoteTone.WARN to context.getString(
-                        R.string.mp_p2p_worker_err,
-                        err.message ?: "error",
-                    )
+                } else {
+                    workerStatus = NoteTone.WARN to if (entry == RoomEntry.NOT_SAVED) context.getString(R.string.mp_room_not_saved)
+                    else context.getString(R.string.mp_p2p_worker_err, failure?.message ?: "error")
                 }
             }
         }
@@ -490,11 +507,14 @@ fun MultiplayerScreen(
         workerPeerToken = null
         workerPeers = emptyList()
         workerStatus = null
+        val staged = StagedP2pWorkerStore.load(context)
         StagedP2pWorkerStore.clear(context)
-        if (!room.isNullOrBlank() && !token.isNullOrBlank() && signalingUrl.isNotBlank()) {
-            scope.launch {
-                signalingClient.leaveRoom(signalingUrl, room, token)
-            }
+        if (!room.isNullOrBlank() && !token.isNullOrBlank()) {
+            // On the store's own scope: closing the screen right after must not cancel it.
+            sessionToLeave(staged, token, { it.token }) {
+                signalingUrl.takeIf { it.isNotBlank() }
+                    ?.let { StagedP2pWorkerStore.WorkerSession(it, room, "", token, "", isHost = false) }
+            }?.let(StagedP2pWorkerStore::leave)
         }
     }
 
