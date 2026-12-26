@@ -26,6 +26,7 @@ import xendroid.compose.ui.design.rememberControllerConnected
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
@@ -365,7 +366,11 @@ class MainActivity : ComponentActivity() {
 
                 // Lote 6: the offered update as a sheet with its steps (download, check, install).
                 (updateResult as? UpdateResult.Available)?.let { result ->
-                    UpdateSheet(release = result.release, onDismiss = { updateResult = null })
+                    // Outside AppNavHost, which says it to the rest: the sheet has a window, and keys, of its own.
+                    val swap = remember(result) { xendroid.compose.gamepad.MenuButtonPrefs.swapConfirm(applicationContext) }
+                    CompositionLocalProvider(xendroid.compose.ui.design.LocalSwapConfirm provides swap) {
+                        UpdateSheet(release = result.release, onDismiss = { updateResult = null })
+                    }
                 }
             }
             }

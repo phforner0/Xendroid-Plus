@@ -26,7 +26,12 @@ import xendroid.compose.shots.app
 import xendroid.compose.ui.design.InputMode
 import xendroid.compose.ui.design.LocalSwapConfirm
 import xendroid.compose.ui.design.XdAlertDialog
+import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.library.RunTimelineDialog
+import xendroid.compose.ui.x360.X360Cell
+import xendroid.compose.ui.x360.X360Look
+import xendroid.compose.ui.x360.X360TileSheet
+import xendroid.compose.ui.x360.X360TileSpec
 
 /**
  * With A and B swapped, the Material dialogs take them as the sheets do: a Dialog's window does not
@@ -81,6 +86,15 @@ class DialogPadKeysTest {
         assertEquals(0, closed)
         pad(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(1, closed)
+    }
+
+    /** Its page takes A and B itself; only the device's own Back opens the Guide. */
+    @Test fun aLeavesTheTilesPageWithoutTheGuideWhenSwapped() {
+        var guide = 0
+        val tile = X360TileSpec("test", X360Cell(0, 0), X360Look.Action("tile", XdIcons.check), onActivate = {})
+        open(swap = true) { X360TileSheet(tile, onDismiss = { closed++ }, onOpenGuide = { guide++ }) }
+        pad(KeyEvent.KEYCODE_BUTTON_A)
+        assertEquals(listOf(1, 0), listOf(closed, guide))
     }
 
     @Test fun aDoesNotCancelWithoutTheSwap() {

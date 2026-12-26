@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -106,7 +107,8 @@ internal fun X360TileSheet(spec: X360TileSpec, onDismiss: () -> Unit, onOpenGuid
     ) {
         // The page draws its own shade.
         (LocalView.current.parent as? DialogWindowProvider)?.window?.setDimAmount(0f)
-        XdDialogEdgeToEdge()
+        // The page swaps A and B itself: a Back made of one of them would open the Guide.
+        CompositionLocalProvider(LocalSwapConfirm provides false) { XdDialogEdgeToEdge() }
         TilePage(
             heading = stringResource(R.string.x360_tile_title, look.label),
             subheading = stringResource(R.string.x360_tile_sub),
