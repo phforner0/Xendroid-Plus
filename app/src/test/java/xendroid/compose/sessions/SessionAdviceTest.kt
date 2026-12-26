@@ -60,8 +60,37 @@ class SessionAdviceTest {
         val finding = SessionAdvice.of(failed(tenMinutes()), game(turnip)).single()
         assertEquals(Rule.SYSTEM_DRIVER to Certainty.UNKNOWN, finding.rule to finding.certainty)
         assertEquals("adv_r_crash_unknown", finding.evidence.single().text)
-        val noMemory = NativeBacktrace(signal = "SIGABRT", abortMessage = "Scudo ERROR: internal map failure (error desc=Out of memory)")
-        assertEquals("no driver answers for the allocator", emptyList<Rule>(), rules(failed(tenMinutes(), stack = noMemory), game(turnip)))
+    }
+
+    @Test fun noDriverAnswersForMemoryThatRanOut() {
+        for (message in listOf("internal map failure (error desc=Out of memory)", "internal map failure (NO MEMORY) requesting 72KB", "out of memory trying to allocate 80 bytes")) {
+            val stack = NativeBacktrace(signal = "SIGABRT", abortMessage = "Scudo ERROR: $message")
+            assertEquals(message, emptyList<Rule>(), rules(failed(tenMinutes(), stack = stack), game(turnip)))
+        }
+        // The allocator's own functions say it as well as its message.
+        for (function in listOf("scudo::reportMapError(unsigned long)", "scudo::dieOnMapUnmapError(unsigned long)", "_ZN5scudo17reportOutOfMemoryEm",
+            "__dl__ZN15BionicAllocator10alloc_mmapEmm")) {
+            val stack = crash("libc.so (abort+168)", "libc.so ($function+4)", "libvulkan_freedreno.so (x+4)")
+            assertEquals(function, emptyList<Rule>(), rules(failed(tenMinutes(), stack = stack), game(turnip)))
+        }
+    }
+
+    @Test fun aBrokenHeapMayBeTheDriversAndTheTextDoesNotDenyTheStack() {
+        val told = crash("libc.so (abort+168)", "libc.so (scudo::reportHeaderCorruption(scudo::AllocatorAction, void*)+4)", "libe.so (x+4)")
+        for (stack in listOf(told, NativeBacktrace(abortMessage = "Scudo ERROR: corrupted chunk header at address 0x7a"), crash("libart.so (nterp_helper+4)"))) {
+            val finding = SessionAdvice.of(failed(tenMinutes(), stack = stack), game(turnip)).single()
+            assertEquals(Rule.SYSTEM_DRIVER to Certainty.UNKNOWN, finding.rule to finding.certainty)
+            assertEquals("adv_r_crash_elsewhere", finding.evidence.single().text)
+        }
+        // Nothing in the stack says where: that is what the text says.
+        for (stack in listOf(crash("libc.so (abort+168)"), crash("<unknown>"))) {
+            assertEquals("adv_r_crash_unknown", SessionAdvice.of(failed(tenMinutes(), stack = stack), game(turnip)).single().evidence.single().text)
+        }
+    }
+
+    @Test fun aJumpToNowhereIsNotProvenToBeTheGames() {
+        val finding = SessionAdvice.of(failed(tenMinutes(), stack = crash("<unknown>", "libvulkan_freedreno.so (tu_CmdDraw+40)")), game(turnip)).single()
+        assertEquals(Rule.SYSTEM_DRIVER to Certainty.LIKELY, finding.rule to finding.certainty)
     }
 
     @Test fun aLostGpuOnACustomDriverIsPossible() {
@@ -86,6 +115,11 @@ class SessionAdviceTest {
         val doubted = SessionAdvice.of(failed(tenMinutes(), stack = inDriver, earlier = listOf(hour)), game(turnip)).single()
         assertEquals(Certainty.POSSIBLE, doubted.certainty)
         assertEquals(Evidence("adv_a_driver_clean", listOf("60")), doubted.against)
+        // Closed by Android once it had left the screen: it ran clean all the same. On screen it did not.
+        fun half(play: Play) = session(play, turnip, RunState.INTERRUPTED, OutsideKill.MEMORY_REASON, Sessions.TURNIP).digest()
+        fun with(earlier: List<SessionDigest>) = SessionAdvice.of(failed(tenMinutes(), stack = inDriver, earlier = earlier), game(turnip)).single().certainty
+        assertEquals(Certainty.POSSIBLE, with(List(2) { half(Play().go(2400, 60).background()) }))
+        assertEquals(Certainty.LIKELY, with(List(2) { half(Play().go(2400, 60)) }))
         // It fell on the phone's own driver too.
         val onOwn = session(tenMinutes(), state = RunState.FAILED, reason = "native crash").digest()
         assertTrue(rules(failed(tenMinutes(), stack = inDriver, earlier = listOf(onOwn)), game(turnip)).isEmpty())
@@ -183,14 +217,38 @@ class SessionAdviceTest {
     }
 
     @Test fun aSlowGameWithNoLimitStillGetsTheScale() {
-        val facts = session(Play(limit = 0).go(200, 58).go(1600, 41, spread = 4), scale(2))
+        val facts = session(Play(limit = 0).go(500, 58, spread = 0).go(1300, 41, spread = 4), scale(2))
         val finding = SessionAdvice.of(facts, game(scale(2))).single()
         assertEquals(Rule.SCALE_DOWN to Certainty.POSSIBLE, finding.rule to finding.certainty)
         assertEquals(mapOf(SessionAdvice.SCALE_X to "1", SessionAdvice.SCALE_Y to "1"), finding.values)
         // The best FPS is the one measured, never a constant.
-        assertEquals(listOf(Evidence("adv_r_scale", listOf("42", "58", "2x")), Evidence("adv_r_scale_pixels", listOf("1/4"))), finding.evidence)
+        assertEquals(listOf(Evidence("adv_r_scale", listOf("43", "58", "2x")), Evidence("adv_r_scale_pixels", listOf("1/4"))), finding.evidence)
         val never = SessionAdvice.of(session(Play().go(1800, 40), scale(3)), game(scale(3))).single()
         assertEquals(listOf(Evidence("adv_r_scale_ran", listOf("40", "3x")), Evidence("adv_r_scale_pixels", listOf("1/9"))), never.evidence)
+    }
+
+    @Test fun theBestFpsIsNeverOnlyAMenus() {
+        fun proof(facts: SessionFacts) = SessionAdvice.of(facts, game(scale(2))).single { it.rule == Rule.SCALE_DOWN }.evidence.first()
+        // A tenth of the time at 60 may be nothing but menus.
+        assertEquals("adv_r_scale_ran", proof(session(Play().go(180, 60).go(1620, 40), scale(2))).text)
+        // In a 30 FPS game it is, however long they were.
+        assertEquals("adv_r_scale_ran", proof(session(Play().go(600, 60).go(1200, 20), scale(2))).text)
+        // A look at the menu and out is no session of the game.
+        val look = session(Play().go(70, 60)).digest()
+        assertEquals("adv_r_scale_ran", proof(session(Play().go(1800, 40), scale(2), earlier = listOf(look))).text)
+        val played = session(Play().go(1200, 58), scale(2)).digest()
+        assertEquals(listOf("40", "58", "2x"), proof(session(Play().go(1800, 40), scale(2), earlier = listOf(played))).args)
+    }
+
+    @Test fun aSessionBeforeWithNoKnownLimitProvesNothing() {
+        val slow = Play(limit = 60).go(1800, 40, spread = 4)
+        val held = session(Play(limit = 30).go(1800, 30), mapOf(SessionAdvice.FPS_LIMIT to "30")).digest().copy(fpsLimits = emptyList())
+        // 0.5.6 kept no limits; what it booted with still says 30.
+        assertTrue(Rule.SCALE_DOWN in rules(session(slow, scale(2) + limit60, earlier = listOf(held)), game(scale(2), limit60)))
+        val at1x = session(Play().go(1800, 41, spread = 3)).digest().copy(fpsLimits = emptyList())
+        fun with(d: SessionDigest) = Rule.SCALE_DOWN in rules(session(slow, scale(2) + limit60, earlier = listOf(d)), game(scale(2), limit60))
+        assertFalse(with(at1x))
+        assertTrue("held or not, nobody knows", with(at1x.copy(tested = at1x.tested - SessionAdvice.FPS_LIMIT)))
     }
 
     @Test fun theScaleIsTheSessionsNotTheSavedOne() {
@@ -275,6 +333,14 @@ class SessionAdviceTest {
         assertEquals("adv_r_audio_slow", finding.evidence.single().text)
     }
 
+    @Test fun lateAudioWithNoFpsMeasuredIsNotOfASlowGame() {
+        val facts = session(Play().go(1800, 60, each = 2, late = 8))
+        // Two slices in three had no frame counted: nothing says the game was slow then.
+        fun without(change: (SessionStrip) -> SessionStrip) = SessionAdvice.of(facts.copy(strip = change(facts.strip!!)), game())
+        assertEquals(listOf(true), without { s -> s.copy(fps = s.fps.mapIndexed { i, fps -> if (i % 3 == 0) fps else -1 }) }.map { it.values.isNotEmpty() })
+        assertEquals("a strip without its worst seconds", emptyList<Finding>(), without { it.copy(low = emptyList()) })
+    }
+
     @Test fun aHotGameAlreadyAt30GetsNoLimit() {
         for (limit in listOf(60, 0)) {
             val with = mapOf(SessionAdvice.FPS_LIMIT to "$limit")
@@ -309,13 +375,75 @@ class SessionAdviceTest {
         assertEquals(listOf(Rule.HEAT), rules(facts, game(scale(2))))
     }
 
+    /** The rule only yields to "severe": a warm battery, with no warning, may be the charger's. */
+    @Test fun aHotBatteryAloneDoesNotSilenceTheScale() {
+        val warm = session(Play().go(900, 60, battery = 38f to 44.9f).go(1200, 40, spread = 3, battery = 45f to 46f), scale(2))
+        assertEquals(listOf(Rule.HEAT, Rule.SCALE_DOWN), rules(warm, game(scale(2))))
+    }
+
+    @Test fun aLimitThatFailedForTheHeatIsNotOfferedAsASteadyPace() {
+        val facts = session(Play().go(600, 58).go(1200, 38, spread = 4, heat = 3))
+        assertEquals(listOf(Rule.HEAT), rules(facts))
+        val worse = Tried(Rule.HEAT.id, SessionAdvice.wrote(mapOf(SessionAdvice.FPS_LIMIT to "30")), Verdict.WORSE, Sessions.QUALCOMM.key, "0.6.1")
+        assertEquals(emptyList<Rule>(), rules(facts, game(tried = listOf(worse))))
+    }
+
+    @Test fun aGameBackAtItsPaceWhileStillHotWasNotSlowedByTheHeat() {
+        fun heat(play: Play) = SessionAdvice.of(session(play)).any { it.rule == Rule.HEAT }
+        assertFalse("a film", heat(Play().go(1200, 60).go(180, 30, heat = 3).go(900, 60, heat = 3)))
+        assertFalse("a heavy scene", heat(Play().go(1200, 60).go(300, 44, spread = 4, heat = 3).go(900, 60, heat = 3)))
+        assertFalse("a film, and out", heat(Play().go(1200, 60).go(400, 30, heat = 3)))
+        assertTrue("back once it cooled", heat(Play().go(1200, 60).go(400, 44, heat = 3).go(900, 60, heat = 1)))
+        assertTrue("cooled, hot again, and slow again", heat(Play().go(900, 60).go(300, 44, heat = 3).go(300, 60, heat = 1).go(130, 60, heat = 3).go(600, 44, heat = 3)))
+        assertTrue("a 30 FPS game out of a menu", heat(Play().go(1200, 30).go(180, 60).go(900, 24, heat = 3)))
+        // A map or an inventory at 60, in the middle or at the end: the game is still slow with the heat.
+        for (menu in listOf(80, 130, 180)) {
+            assertTrue("$menu s of a menu", heat(Play().go(1200, 60).go(600, 44, heat = 3).go(menu, 60, heat = 3).go(600, 44, heat = 3)))
+            assertTrue("$menu s of a menu at the end", heat(Play().go(1200, 60).go(2400, 44, heat = 3).go(menu, 60, heat = 3)))
+        }
+        // Many short menus, or a pace that comes and goes, are no way back either.
+        for ((slow, other, fps) in listOf(Triple(120, 60, 60), Triple(120, 60, 53), Triple(90, 60, 53), Triple(60, 40, 53))) {
+            val play = Play().go(1200, 60)
+            repeat(1800 / (slow + other)) { play.go(slow, 44, heat = 3).go(other, fps, heat = 3) }
+            assertTrue("$slow s at 44, $other s at $fps", heat(play))
+        }
+        assertTrue("it took two minutes to slow down", heat(Play().go(1200, 60).go(130, 60, heat = 3).go(900, 44, heat = 3)))
+        // The same from the events alone, where the strip read no status.
+        fun eventsOnly(play: Play) = session(play).let { f -> f.copy(strip = f.strip!!.let { it.copy(thermal = it.fps.map { -1 }) }) }
+        assertTrue(rules(eventsOnly(Play().go(1200, 60).go(300, 44, spread = 4, heat = 3).go(900, 60, heat = 3))).isEmpty())
+        assertEquals(listOf(Rule.HEAT), rules(eventsOnly(Play().go(1200, 60).go(400, 44, heat = 3).go(900, 60, heat = 1))))
+        // Events past the end of the strip, or before its start, are of no slice.
+        val stray = eventsOnly(Play().go(1200, 60))
+        for (at in listOf(-5_000_000L, 90_000_000L)) assertTrue(rules(stray.copy(events = RunEventLog(events = listOf(RunEvent(at, "thermal", "severe"))))).isEmpty())
+    }
+
+    @Test fun noFpsAtAllDidNotDropWithTheHeat() {
+        val facts = session(Play().go(1200, 60).go(600, 60, heat = 3))
+        val stopped = facts.copy(strip = facts.strip!!.let { it.copy(fps = it.fps.map { 0 }, low = it.fps.map { 0 }) })
+        assertTrue(rules(stopped).isEmpty())
+    }
+
     // ---- all of them ----
+
+    /** "There is nothing to change" is no headline for a sheet that opened for a change. */
+    @Test fun whatChangesSomethingComesBeforeWhatOnlyExplains() {
+        val play = Play().go(1800, 41, spread = 4, each = 60, hitches = 22, shaderMs = 500, pipelines = 40)
+        val found = SessionAdvice.of(session(play, scale(2)), game(scale(2)))
+        assertEquals(listOf(Rule.SCALE_DOWN, Rule.PIPELINES), found.map { it.rule })
+        assertTrue("the explanation is the surer of the two", found[1].certainty < found[0].certainty && found[1].values.isEmpty())
+        assertEquals(found, SessionAdvice.shown(found, Sessions.TITLE, SessionAdvice.Mode.ALWAYS, emptySet(), 0, SessionAdvice.DAY_MS * 9))
+        // An error is still first, with or without a change.
+        val fell = session(play, scale(2), RunState.FAILED, "Java crash")
+        assertEquals(listOf(Rule.CRASH, Rule.SCALE_DOWN, Rule.PIPELINES), rules(fell, game(scale(2))))
+    }
 
     @Test fun errorsComeFirstThenTheSurestAndNeverTwoOnOneSetting() {
         val play = Play().go(700, 58, each = 60, hitches = 4, shaderMs = 400, pipelines = 60).go(700, 45, each = 2, late = 9).go(400, 33, heat = 3)
         val all = SessionAdvice.of(failed(play, stack = inDriver), game(turnip), max = 9)
         assertEquals(Rule.SYSTEM_DRIVER, all.first().rule)
-        assertEquals(all.drop(1).map { it.certainty }.sorted(), all.drop(1).map { it.certainty })
+        val (change, explain) = all.drop(1).partition { it.values.isNotEmpty() }
+        assertEquals(change + explain, all.drop(1))
+        for (part in listOf(change, explain)) assertEquals(part.map { it.certainty }.sorted(), part.map { it.certainty })
         assertEquals(1, all.count { SessionAdvice.FPS_LIMIT in it.values })
         assertEquals(3, SessionAdvice.of(failed(play, stack = inDriver), game(turnip)).size)
         // Taking the game's values out would also write the driver.
@@ -333,6 +461,12 @@ class SessionAdviceTest {
         assertTrue("another value", offered(worse.copy(wrote = SessionAdvice.SCALE_X + "=2")))
         assertTrue("no answer yet: once more", offered(worse.copy(verdict = Verdict.INCONCLUSIVE)))
         assertFalse("and only once", offered(worse.copy(verdict = Verdict.INCONCLUSIVE), worse.copy(verdict = Verdict.INCONCLUSIVE, at = 2)))
+        // Undone by the player: an answer, even without a comparison. Another driver asks again.
+        val undone = worse.copy(verdict = Verdict.INCONCLUSIVE, undone = true)
+        assertFalse(offered(undone))
+        assertTrue(offered(undone.copy(driverKey = Sessions.TURNIP.key)))
+        assertTrue(offered(undone.copy(build = "0.6.0")))
+        assertTrue(offered(undone.copy(gameHash = "FFFF")))
     }
 
     @Test fun aNewDriverReopensIt() {
@@ -373,7 +507,7 @@ class SessionAdviceTest {
         fun alone(vararg f: Finding) = SessionAdvice.shown(f.toList(), "4d5307e6", SessionAdvice.Mode.ALWAYS, emptySet(), 0, now).map { it.rule }
         val explains = Finding(Rule.HEAT, Certainty.PROVEN, listOf(Evidence("adv_r_heat")))
         assertEquals("nothing to change is no reason to open", emptyList<Rule>(), alone(explains))
-        assertEquals(listOf(Rule.HEAT, Rule.STEADY_30), alone(explains, both.single { it.rule == Rule.STEADY_30 }))
+        assertEquals(listOf(Rule.STEADY_30, Rule.HEAT), alone(perf, explains))
         assertEquals("an error is explained", listOf(Rule.CRASH), alone(Finding(Rule.CRASH, Certainty.PROVEN, listOf(Evidence("adv_r_crash_app")))))
         assertEquals(2, shown(last = now - 2 * SessionAdvice.DAY_MS).size)
     }

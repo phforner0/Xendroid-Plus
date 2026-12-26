@@ -271,13 +271,14 @@ class RunPerformanceTest {
         init { play(1) }          // the first read is the run's baseline
 
         fun play(seconds: Int, slow: Int = 0, compileMs: Long = 0, concealed: Int = 0, running: Boolean = true,
-                 fps: Int = 30, thermal: Int? = null): StripSecond? {
+                 fps: Int = 30, thermal: Int? = null,
+                 stuck: Boolean = false, menuOpen: Boolean = false): StripSecond? {
             var last: StripSecond? = null
             repeat(seconds) {
-                if (running) { frames[33] += (fps - slow).toLong(); frames[80] += slow.toLong(); presents += fps }
+                if (running && !stuck) { frames[33] += (fps - slow).toLong(); frames[80] += slow.toLong(); presents += fps }
                 compileNs += compileMs * 1_000_000
                 if (running) { audio[1] += 187L; audio[2] += concealed.toLong() }
-                acc.sample(running, fps.toDouble(), presents, 0, false, guestFrames = frames.sum())
+                acc.sample(running, fps.toDouble(), presents, 0, false, guestFrames = frames.sum(), menuOpen = menuOpen)
                 acc.frameTimes(frames)
                 acc.compiles(longArrayOf(0, compileNs))
                 acc.audio(audio)
@@ -341,9 +342,48 @@ class RunPerformanceTest {
         assertNull(acc.endSecond())                                   // the baseline is not a second of the run
         val run = Seconds()
         run.acc.battery(38.46f)
-        assertEquals(StripSecond(fps = 24, slow = 2, compileMs = 130, concealed = 7, batteryDeciC = 385, thermal = 3),
+        assertEquals(StripSecond(fps = 24, slow = 2, compileMs = 130, concealed = 7, batteryDeciC = 385, thermal = 3, slowCompiling = 2),
             run.play(1, slow = 2, compileMs = 130, concealed = 7, fps = 24, thermal = 3))
         // Paused, the temperature not read again and no thermal status yet.
-        assertEquals(StripSecond(fps = null, slow = 0, compileMs = 0, concealed = 0), run.play(1, running = false, thermal = -1))
+        assertEquals(StripSecond(fps = null, slow = 0, compileMs = 0, concealed = 0, slowCompiling = 0), run.play(1, running = false, thermal = -1))
+    }
+
+    @Test fun aSecondStuckCreatingPipelinesCountsAsCompiling() {
+        val run = Seconds()
+        run.play(160)                                                 // 160 sampled: 100 past the start
+        run.play(5, compileMs = 800, stuck = true)                    // no new frame for 5 s
+        assertEquals(StripSecond(fps = 30, slow = 1, compileMs = 0, concealed = 0, slowCompiling = 1),
+            run.play(1, slow = 1))                                    // the frame that waited through it arrives
+        run.play(1, slow = 3)                                         // the wait is over
+        val perf = run.acc.snapshot()
+        assertEquals(5, perf.compilingSeconds)
+        assertEquals(107, perf.settledSeconds)                        // the stuck seconds are in the whole too
+        assertEquals(4L, perf.slowFrames)
+        assertEquals(1L, perf.slowFramesCompiling)
+    }
+
+    @Test fun onlyTheFrameThatWaitedIsJoinedToAStall() {
+        val run = Seconds()
+        run.play(100)
+        run.play(3, compileMs = 800, stuck = true)
+        run.play(1, slow = 4)
+        assertEquals(1L, run.acc.snapshot().slowFramesCompiling)
+    }
+
+    @Test fun aStallWhilePausedInTheMenuOrAwayIsNoCompiling() {
+        val run = Seconds()
+        run.play(100)
+        for (menu in listOf(false, true)) {
+            run.play(3, compileMs = 800, running = menu, stuck = true, menuOpen = menu)   // paused or away; menu over a running game
+            run.play(1, slow = 2)
+        }
+        run.play(3, stuck = true)                                     // stuck, but nothing was being created
+        run.play(1, slow = 2)
+        run.play(3, compileMs = 800, stuck = true)                    // created, then paused before any frame
+        run.play(1, running = false)
+        run.play(1, slow = 2)
+        val perf = run.acc.snapshot()
+        assertEquals(3, perf.compilingSeconds)                        // only the last stall
+        assertEquals(0L, perf.slowFramesCompiling)
     }
 }

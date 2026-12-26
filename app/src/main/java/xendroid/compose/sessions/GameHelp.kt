@@ -50,6 +50,8 @@ data class Tried(
     val build: String = "",
     val gameHash: String? = null,
     val at: Long = 0,
+    /** The player undid it, whatever the verdict: that is an answer too. */
+    val undone: Boolean = false,
 )
 
 /** All a comparison needs from a session, so the session itself may be gone. */
@@ -157,6 +159,6 @@ data class GameHelp(
     companion object {
         const val VERSION = 1
         /** Up to the next "Section|name" of [Tried.wrote]: a path may have a ';' of its own. */
-        private val A_DRIVER = Regex("(" + Regex.escape(SessionAdvice.DRIVER) + "=).+?(?=;[^;|]+\\||$)")
+        private val A_DRIVER = Regex("(" + Regex.escape(SessionAdvice.DRIVER) + "=)(?!;[^;|]+\\|).+?(?=;[^;|]+\\||$)")
     }
 }

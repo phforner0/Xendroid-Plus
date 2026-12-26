@@ -420,4 +420,85 @@ class SessionRunStoreTest {
         assertEquals(listOf(-1, -1), other.thermal)
         assertEquals(listOf(-1, -1), other.slow)
     }
+
+    @Test fun aLateEventFlushAndAnyAfterTheEndAreRefused() {
+        val store = store()
+        val run = store.begin("library", "/a.iso", "v", pid = 1)
+        fun log(vararg details: String, dropped: Int = 0) = RunEventLog(events = details.map { RunEvent(0, "lifecycle", it) }, dropped = dropped)
+        val back = log("background", "foreground", "background")
+        store.saveEvents(run.runId, back)
+        store.saveEvents(run.runId, log("background", "foreground"))              // queued before it, written after
+        assertEquals(back, store.events(run.runId))
+        val rotated = log("x", "y", dropped = 3)                                  // a full ring: fewer kept, more recorded
+        store.saveEvents(run.runId, rotated)
+        assertEquals(rotated, store.events(run.runId))
+        store.finish(run.runId, RunState.ENDED, "exit")
+        store.saveEvents(run.runId, log("late", "late", "late", "late", "late", "late", "late"))
+        assertEquals(rotated, store.events(run.runId))
+        val silent = store.begin("library", "/b.iso", "v", pid = 2)
+        store.finish(silent.runId, RunState.ENDED, "exit")
+        store.saveEvents(silent.runId, log("late"))                               // nor does a finished run get its first
+        assertNull(store.events(silent.runId))
+    }
+
+    @Test fun aHeartbeatOlderThanTheOneOnDiskTakesNothingBack() {
+        val store = store()
+        val run = store.begin("library", "/a.iso", "v", pid = 1)
+        fun perf(active: Int, idle: Int = 0) = RunPerformance(fpsHistogram = listOf(0, active), idleSeconds = idle)
+        fun strip(vararg fps: Int) = SessionStripRecorder().apply { fps.forEach { second(StripSecond(fps = it)) } }.snapshot()
+        store.heartbeat(run.runId, perf(40, idle = 20), strip = strip(60))
+        now += 1_000
+        val written = store.runs().single()
+        store.heartbeat(run.runId, perf(30), moduleHashes = listOf("0000A1B2C3D4E5F6"), strip = strip(10))
+        assertEquals(written, store.runs().single())
+        assertEquals(listOf(60), store.strip(run.runId)!!.fps)
+        store.heartbeat(run.runId, perf(40, idle = 50), strip = strip(30))        // idle seconds are time passed too
+        assertEquals(50, store.runs().single().performance!!.idleSeconds)
+        assertEquals(listOf(30), store.strip(run.runId)!!.fps)
+    }
+
+    @Test fun theMenuKeysReachTheRecordWithTheEndEvenIfTheirOwnWriteNeverRan() {
+        val store = store()
+        val run = store.begin("library", "/a.iso", "v", pid = 1)
+        store.changedInGame(run.runId, listOf("app:lsfg"))
+        val done = store.finish(run.runId, RunState.ENDED, "exit",
+            changedKeys = listOf("app:lsfg", "GPU|framerate_limit", " ", "GPU|" + "k".repeat(400)))!!
+        assertEquals(listOf("app:lsfg", "GPU|framerate_limit"), done.changedInGame!!.take(2))
+        assertEquals(3, done.changedInGame!!.size)
+        assertEquals(120, done.changedInGame!![2].length)
+        assertEquals(done, store.runs().single())
+        // Nothing changed: an older record stays "not known".
+        folder.root.resolve("0f8fad5b-d9cb-469f-a165-70867728950e.json").writeText(
+            """{"version":1,"runId":"0f8fad5b-d9cb-469f-a165-70867728950e","state":"RUNNING","launchSource":"library",""" +
+            """"gamePath":"/a.iso","buildVersion":"0.6.0","pid":8,"startedAt":1,"lastSeenAt":2}""")
+        assertNull(store.finish("0f8fad5b-d9cb-469f-a165-70867728950e", RunState.ENDED, "exit", changedKeys = emptyList())!!.changedInGame)
+    }
+
+    @Test fun aRefusedFileOrAnEarlyGiveUpDoesNotSayTheGameDidNotOpen() {
+        val store = store()
+        fun watched(): String = store.begin("library", "/a.iso", "v", pid = 1).runId.also { store.opened(it, confirmed = false) }
+        fun after(ms: Long, state: RunState, reason: String, id: String = watched()): SessionRun {
+            now += ms
+            return store.finish(id, state, reason)!!
+        }
+        val file = after(5_000, RunState.FAILED, "The emulator could not open the game's file: c000000f")
+        assertNull(file.opened)
+        assertNull(after(29_999, RunState.ENDED, "cancelled while starting").opened)
+        val gaveUp = after(30_000, RunState.ENDED, "cancelled while starting")      // a black screen nobody waits out
+        assertEquals(false, gaveUp.opened)
+        assertTrue(SessionAdvice.didNotOpen(gaveUp))
+        // Played for some seconds and left from the menu, before the guard had seen enough.
+        for (why in listOf("user exit", "activity finished")) assertNull(why, after(7_000, RunState.ENDED, why).opened)
+        assertNull("swiped away", after(7_000, RunState.INTERRUPTED, "stopped by the user").opened)
+        val crashed = after(5_000, RunState.FAILED, "native crash")
+        assertEquals(false, crashed.opened)
+        assertTrue(SessionAdvice.didNotOpen(crashed))
+        val seen = watched().also { store.opened(it) }
+        assertEquals(true, after(5_000, RunState.ENDED, "cancelled while starting", seen).opened)
+        // The same when the process died before writing the end itself.
+        val dying = watched()
+        now += 5_000
+        store.ending(dying, "cancelled while starting")
+        assertNull(store.reconcile { ProcessFate(alive = false) }.single { it.runId == dying }.opened)
+    }
 }

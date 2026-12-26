@@ -62,34 +62,45 @@ data class SessionFacts(
         }
     }
 
+    /** The lowest FPS limit of the session, none (0) being the console's own 60; null when not recorded. */
+    val limit: Int? get() = lowestLimit(run.performance?.fpsLimits.orEmpty(), effective(SessionAdvice.FPS_LIMIT))
+
     /**
-     * The game's own pace: 30 when 95% of the seconds, here and in up to ten sessions before,
-     * stayed at 33 FPS or less, else 60 (also when nothing was measured). Sessions held there by
-     * a limit do not count. A 60 FPS game that never got past 33 looks like a 30 FPS one.
+     * The game's own pace, by where it spends its time: 30 when it was at 33 FPS or less for most
+     * of this session and of up to ten before, else 60 (also when nothing was measured). Menus
+     * and films are the lesser part. Sessions held there by a limit do not count, nor earlier
+     * ones whose limit is not known. What it did at 1x decides, when known: above it, the scale
+     * may be what holds the game back. A 60 FPS game that is always slow looks like a 30 FPS one.
      */
     val naturalRate: Int by lazy {
-        val own = Measured(share { it <= UP_TO_33 }, run.performance?.sampledSeconds ?: 0, run.performance?.fpsLimits.orEmpty())
-        val counted = (listOf(own) + earlier.take(EARLIER).map { Measured(it.shareUpTo33, it.sampledSeconds, it.fpsLimits) })
-            .filter { m -> m.share != null && m.seconds > 0 && m.limits.none { it in 1..UP_TO_33 } }
-        val seconds = counted.sumOf { it.seconds }
-        if (seconds > 0 && counted.sumOf { it.share!! * it.seconds } >= 0.95 * seconds) 30 else 60
+        val own = Measured(share { it <= UP_TO_33 }, run.performance?.sampledSeconds ?: 0, limit ?: CONSOLE_FPS, at1x(TESTED.associateWith(::effective)))
+        val counted = (listOf(own) + earlier.take(EARLIER).mapNotNull { d -> lowestLimit(d)?.let { Measured(d.shareUpTo33, d.sampledSeconds, it, at1x(d.tested)) } })
+            .filter { it.share != null && it.seconds > 0 && it.limit > UP_TO_33 }
+        fun slow(sessions: List<Measured>) = sessions.sumOf { it.share!! * it.seconds } > 0.5 * sessions.sumOf { it.seconds }
+        val at1x = counted.filter { it.at1x }.takeIf { s -> s.sumOf { it.seconds } >= AT_1X_SECONDS }
+        if ((own !in counted || slow(listOf(own))) && slow(at1x ?: counted)) 30 else 60
     }
 
     /**
      * The FPS there was to reach: [naturalRate] or the lowest limit the session had, whichever is
      * less. A limit lowered along the way (frame generation does it) counts; none counts as 60.
      */
-    val target: Int by lazy {
-        val limits = run.performance?.fpsLimits.orEmpty().ifEmpty { listOfNotNull(effective(SessionAdvice.FPS_LIMIT)?.toIntOrNull()) }
-        minOf(naturalRate, limits.minOfOrNull { if (it <= 0) CONSOLE_FPS else it } ?: CONSOLE_FPS)
-    }
+    val target: Int by lazy { minOf(naturalRate, limit ?: CONSOLE_FPS) }
 
     /** Most of the session's seconds were at 28 to 32 FPS. */
     val steadyNear30: Boolean by lazy { (share { it in 28..32 } ?: 0.0) > 0.5 }
 
-    /** The highest FPS measured for more than a moment: held or passed in one second in twenty here, or an earlier session's median. */
+    /** Most of its seconds were at one of the paces games and films are locked to (30, 25, 24): nothing says it was slow. */
+    val onAPlateau: Boolean by lazy { steadyNear30 || listOf(24, 25).any { pace -> (share { it in pace - 1..pace + 1 } ?: 0.0) > 0.5 } }
+
+    /**
+     * The highest FPS the game was at for more than its menus: held or passed in one second in
+     * five here, or the median of an earlier session that was played. A 30 FPS game's are only
+     * those of its pace: what is above was a menu.
+     */
     val sustainedFps: Int? by lazy {
-        (listOf(run.performance?.fpsPercentile(0.95)) + earlier.map { it.medianFps }).filterNotNull().maxOrNull()
+        (listOf(run.performance?.fpsPercentile(0.8)) + earlier.filter { it.sampledSeconds >= MIN_SECONDS }.map { it.medianFps })
+            .filterNotNull().filter { naturalRate > 30 || it <= UP_TO_33 }.maxOrNull()
     }
 
     /** The last the app said of itself was that it left the screen (so does a normal exit); null when not recorded. */
@@ -139,14 +150,18 @@ data class SessionFacts(
         strip?.let { s -> s.thermal.indexOfFirst { it >= THERMAL_SEVERE }.takeIf { it >= 0 }?.let { it * s.bucketSeconds / 60 } },
     ).minOrNull()
 
-    private class Measured(val share: Double?, val seconds: Int, val limits: List<Int>)
+    private class Measured(val share: Double?, val seconds: Int, val limit: Int, val at1x: Boolean)
 
     companion object {
         /** A value the core only says is set (xe_changed_settings.h). */
         const val A_PATH = "(a path)"
         /** The settings a suggestion may write. */
-        val TESTED: Set<String> = setOf(SessionAdvice.DRIVER, SessionAdvice.PIPELINE_THREADS, SessionAdvice.FPS_LIMIT,
-            SessionAdvice.SCALE_X, SessionAdvice.SCALE_Y, SessionAdvice.AUDIO_BURSTS)
+        val TESTED: Set<String> = setOf(SessionAdvice.DRIVER, SessionAdvice.PIPELINE_THREADS, SessionAdvice.ASYNC_SHADERS,
+            SessionAdvice.FPS_LIMIT, SessionAdvice.SCALE_X, SessionAdvice.SCALE_Y, SessionAdvice.AUDIO_BURSTS)
+        /** Seconds played before the numbers say something of the game: its start is loading and menus. */
+        const val MIN_SECONDS = 300
+        /** At 1x, that much says the game's pace by itself: less may be its menus. */
+        private const val AT_1X_SECONDS = 600
 
         /** How a line of the list is written ("GPU|framerate_limit = 30 (default 60) · this game") and cut. */
         private const val IS = " = "
@@ -182,6 +197,15 @@ data class SessionFacts(
             is Setting.Action -> s.default
             null -> null
         }
+
+        /** [limits] as measured, else the limit [booted] with (records of 0.5.6 have only that); null when neither is known. */
+        private fun lowestLimit(limits: List<Int>, booted: String?): Int? =
+            limits.ifEmpty { listOfNotNull(booted?.toIntOrNull()) }.minOfOrNull { if (it <= 0) CONSOLE_FPS else it }
+
+        fun lowestLimit(d: SessionDigest): Int? = lowestLimit(d.fpsLimits, d.tested[SessionAdvice.FPS_LIMIT])
+
+        /** Of [SessionDigest.tested]: both sides of the resolution scale were at 1x. */
+        fun at1x(tested: Map<String, String?>): Boolean = tested[SessionAdvice.SCALE_X] == "1" && tested[SessionAdvice.SCALE_Y] == "1"
 
         /** Volume and controls change neither speed nor picture: they do not make two sessions different. */
         fun neverMeasured(key: String): Boolean = key.startsWith("HID|") || key == "APU|volume"

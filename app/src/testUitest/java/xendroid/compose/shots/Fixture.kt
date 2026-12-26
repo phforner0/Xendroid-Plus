@@ -106,8 +106,8 @@ object Fixture {
             audioBlocks = seconds * 94L, audioConcealedBlocks = 0, audioDeviceXruns = 0, fpsLimits = listOf(target), displayHz = listOf(120),
             guestRefreshCap = true)
         clock[0] = now - minutesAgo * 60_000
-        store().finish(begun.runId, RunState.ENDED, "exited from the menu", perf)
         store().saveEvents(begun.runId, RunEventLog(events = events))
+        store().finish(begun.runId, RunState.ENDED, "exited from the menu", perf)
     }
 
     private fun sessions() {

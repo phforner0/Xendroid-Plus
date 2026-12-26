@@ -84,6 +84,60 @@ class CalibrationTest {
         }
     }
 
+    /** A 60 FPS game with films in it, cool or at the heat limit, at any scale: a film is not a slow game. */
+    @Test fun goodSessionsWithFilmsShowNothing() {
+        val random = java.util.Random(24)
+        repeat(300) { i ->
+            val settings = Sessions.scale(1 + random.nextInt(3))
+            val hot = if (random.nextBoolean()) 3 else 0
+            val play = Play(i).go(300 + random.nextInt(1500), 60)
+            repeat(1 + random.nextInt(2)) {
+                play.go(60 + random.nextInt(900), listOf(24, 25, 30)[random.nextInt(3)], random.nextInt(2), heat = hot)
+                if (random.nextInt(4) > 0) play.go(150 + random.nextInt(1200), 60, heat = hot)
+            }
+            val earlier = if (random.nextBoolean()) listOf(Sessions.session(Play(i + 1000).go(1800, 60), settings).digest()) else emptyList()
+            val facts = Sessions.session(play, settings, earlier = earlier)
+            assertEquals("$i", emptyList<Rule>(), SessionAdvice.of(facts, SessionAdvice.Game(settings.keys, Sessions.saved(settings))).map { it.rule })
+        }
+    }
+
+    /** A 30 FPS game a little under its pace, after menus at 60 (under ten minutes: more is play): neither 1x nor the heat is what it lacks. */
+    @Test fun thirtyFpsGamesWithMenusShowNothing() {
+        val random = java.util.Random(30)
+        repeat(300) { i ->
+            val settings = Sessions.scale(2 + random.nextInt(2))
+            val seconds = 600 + random.nextInt(3000)
+            val play = Play(i).go(minOf(seconds * random.nextInt(45) / 100, 580), 60).go(seconds, 26 + random.nextInt(5), random.nextInt(3), heat = if (random.nextBoolean()) 3 else 0)
+            assertEquals("$i", emptyList<Rule>(), SessionAdvice.of(Sessions.session(play, settings), SessionAdvice.Game(settings.keys, Sessions.saved(settings))).map { it.rule })
+        }
+    }
+
+    /** The other side: a 60 FPS game that is slow at a high scale is found, whatever else was in the session. */
+    @Test fun slowSixtyFpsGamesAreStillFound() {
+        val random = java.util.Random(40)
+        repeat(300) { i ->
+            val settings = Sessions.scale(2 + random.nextInt(2))
+            val seconds = 600 + random.nextInt(3000)
+            val play = Play(i).go(seconds * random.nextInt(25) / 100, 60).go(seconds, 38 + random.nextInt(8), random.nextInt(8))
+                .go(seconds * random.nextInt(25) / 100, listOf(24, 25, 30)[random.nextInt(3)])
+            val found = SessionAdvice.of(Sessions.session(play, settings), SessionAdvice.Game(settings.keys, Sessions.saved(settings)))
+            assertEquals("$i", Rule.SCALE_DOWN, found.firstOrNull()?.rule)
+        }
+    }
+
+    /** And one the heat slowed down for good. */
+    @Test fun gamesTheHeatSlowedAreStillFound() {
+        val random = java.util.Random(50)
+        repeat(300) { i ->
+            val pace = if (random.nextBoolean()) 60 else 30
+            val slowed = if (pace == 60) 36 + random.nextInt(13) else 19 + random.nextInt(5)
+            val play = Play(i).go(900 + random.nextInt(1200), pace).go(random.nextInt(100), pace, heat = 3).go(400 + random.nextInt(1500), slowed, random.nextInt(4), heat = 3)
+            if (random.nextBoolean()) play.go(random.nextInt(900), pace, heat = 1)
+            val found = SessionAdvice.of(Sessions.session(play), SessionAdvice.Game(emptySet(), Sessions.saved()))
+            assertEquals("$i $pace to $slowed", Rule.HEAT to Certainty.LIKELY, found.firstOrNull()?.let { it.rule to it.certainty })
+        }
+    }
+
     private fun hold(part: List<Case>) {
         val wrong = part.associate { c -> c.id to marks(c, now(c)).filter { it.second == Mark.FALSE_ALARM || it.second == Mark.MISS } }.filterValues { it.isNotEmpty() }
         assertEquals(emptyMap<String, Any>(), wrong)

@@ -4,12 +4,16 @@ import android.view.KeyEvent as NativeKeyEvent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -24,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -31,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import xendroid.compose.AppContainer
 import xendroid.compose.R
 import xendroid.compose.sessions.Applied
 import xendroid.compose.sessions.Certainty
@@ -38,6 +44,7 @@ import xendroid.compose.sessions.Change
 import xendroid.compose.sessions.Evidence
 import xendroid.compose.sessions.Finding
 import xendroid.compose.sessions.GameHelp
+import xendroid.compose.sessions.GameHelpStore
 import xendroid.compose.sessions.HelpEntry
 import xendroid.compose.sessions.RunState
 import xendroid.compose.sessions.SessionAdvice
@@ -45,6 +52,11 @@ import xendroid.compose.sessions.SessionRun
 import xendroid.compose.sessions.Source
 import xendroid.compose.sessions.State
 import xendroid.compose.sessions.Why
+import xendroid.compose.settings.ConfigGameValues
+import xendroid.compose.settings.ConfigStore
+import xendroid.compose.settings.GameSettingsViewModel
+import xendroid.compose.settings.Setting
+import xendroid.compose.settings.SettingsSchema
 import xendroid.compose.shots.Fixture
 import xendroid.compose.shots.Phone
 import xendroid.compose.shots.ShotApp
@@ -103,11 +115,23 @@ class GameHelpCardTest {
         override fun unmute(titleId: String) { muted = false }
     }
 
-    private fun card(source: FakeHelp, mode: InputMode = InputMode.TOUCH, run: SessionRun? = this.run) {
-        compose.app(mode) {
+    private fun card(source: FakeHelp, mode: InputMode = InputMode.TOUCH, run: SessionRun? = this.run, touchMode: Boolean = mode == InputMode.TOUCH) {
+        // Out of touch mode a window has had its first press already.
+        compose.app(mode, keys = !touchMode, touchMode = touchMode) {
             Column(Modifier.verticalScroll(rememberScrollState())) { GameHelpCard(title, "Halo 3", run, source) }
         }
         waitFor(R.string.adv_h_title)
+    }
+
+    /** The boot guard wrote in the notebook during a session, and the page was open behind it. */
+    @Test fun aNewSessionReadsTheNotebookAgain() {
+        val source = FakeHelp()
+        var newest by mutableStateOf("r")
+        compose.app(InputMode.TOUCH, keys = false, touchMode = true) { GameHelpCard(title, "Halo 3", run, source, newest) }
+        waitFor(R.string.adv_h_none)
+        source.entries = listOf(entry("back", State.CLOSED, Source.GUARD, listOf(Why.AUTO_REVERTED)))
+        newest = "s"
+        waitFor(R.string.adv_h_auto)
     }
 
     private fun text(id: Int, vararg args: Any) = Fixture.context.getString(id, *args)
@@ -146,7 +170,8 @@ class GameHelpCardTest {
         all(R.string.adv_h_undone).assertCountEquals(5)
         node(R.string.adv_h_all, 7).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
         compose.waitForIdle()
-        assertEquals(12, all(R.string.adv_h_undone).fetchSemanticsNodes().size)
+        // The sheet reads as one node: its lines are seen one by one only in the unmerged tree.
+        assertEquals(12, compose.onAllNodesWithText(text(R.string.adv_h_undone), useUnmergedTree = true).fetchSemanticsNodes().size)
     }
 
     @Test fun whatTheAppTookOutIsAskedTwiceBeforeItGoesBack() {
@@ -203,6 +228,109 @@ class GameHelpCardTest {
         tap(NativeKeyEvent.KEYCODE_DPAD_CENTER)
         compose.waitUntil(5_000) { source.undone.isNotEmpty() }
         compose.waitUntil(5_000) { focused(R.string.adv_h_review) }
+    }
+
+    private fun waitForFocusOn(matcher: androidx.compose.ui.test.SemanticsMatcher) =
+        compose.waitUntil(5_000) { compose.onAllNodes(isFocused() and matcher).fetchSemanticsNodes().isNotEmpty() }
+    private val theCard get() = hasAnyDescendant(hasText(text(R.string.adv_h_title), ignoreCase = true))
+
+    /** D10: "Turn on" goes away as it is pressed; with nothing else on the card, the card stays and has the focus. */
+    @Test fun turningOnLeavesTheFocusOnTheCard() {
+        card(FakeHelp().also { it.muted = true }, InputMode.CONTROLLER, run = null, touchMode = true)
+        node(R.string.adv_h_unmute).performScrollTo().performClick()
+        compose.waitUntil(5_000) { all(R.string.adv_h_muted).fetchSemanticsNodes().isEmpty() }
+        waitForFocusOn(theCard)
+        node(R.string.adv_h_none).assertExists()
+    }
+
+    @Test fun turningOnWithASessionLeavesTheFocusOnItsLine() {
+        card(FakeHelp().also { it.muted = true }, InputMode.CONTROLLER, touchMode = true)
+        node(R.string.adv_h_unmute).performScrollTo().performClick()
+        waitForFocusOn(hasText(text(R.string.adv_h_review)))
+    }
+
+    @Test fun undoingWithNoSessionLeavesTheFocusOnTheNextUndoThenOnTheCard() {
+        val source = FakeHelp(listOf(entry("a"), entry("b")), setOf("a", "b"))
+        card(source, InputMode.CONTROLLER, run = null, touchMode = true)
+        compose.onAllNodes(hasText(text(R.string.xd_undo))).onFirst().performScrollTo().performClick()
+        compose.waitUntil(5_000) { all(R.string.xd_undo).fetchSemanticsNodes().size == 1 }
+        waitForFocusOn(hasText(text(R.string.xd_undo)))
+        tap(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        compose.waitUntil(5_000) { all(R.string.xd_undo).fetchSemanticsNodes().isEmpty() }
+        assertEquals(listOf("b", "a"), source.undone)
+        waitForFocusOn(theCard)
+    }
+
+    @Test fun undoingInTheWholeHistoryLeavesTheFocusOnItsClose() {
+        val source = FakeHelp(List(7) { entry("e$it", State.CLOSED) }, setOf("e0"))
+        card(source, InputMode.CONTROLLER, touchMode = true)
+        node(R.string.adv_h_all, 7).performScrollTo().performClick()
+        waitFor(R.string.xd_undo)
+        waitForFocusOn(hasText(text(R.string.xd_undo)))
+        node(R.string.xd_undo).performScrollTo().performClick()
+        compose.waitUntil(5_000) { source.undone == listOf("e0") }
+        waitForFocusOn(hasText(text(R.string.common_close)))
+    }
+
+    /** Only the width was the game's own: the height followed the global value. */
+    @Test fun aScaleSetInOneDirectionIsNotCalledGlobal() {
+        val one = entry("one").copy(rule = "scale-1x", change = mapOf(SessionAdvice.SCALE_X to Change("2", "1"), SessionAdvice.SCALE_Y to Change(null, "1")))
+        card(FakeHelp(listOf(one)))
+        val from = "2x / " + text(R.string.adv_value_global)
+        node(R.string.adv_h_change, text(R.string.adv_label_scale), from, "1x").assertExists()
+    }
+
+    @Test fun aKeyboardKeepsTheFocusWithoutTheControllerLook() {
+        val source = FakeHelp(listOf(entry("now")), setOf("now"))
+        card(source, touchMode = false)
+        node(R.string.xd_undo).performScrollTo()
+            .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        compose.waitForIdle()
+        tap(NativeKeyEvent.KEYCODE_ENTER)
+        compose.waitUntil(5_000) { source.undone.isNotEmpty() }
+        waitForFocusOn(hasText(text(R.string.adv_h_review)))
+    }
+
+    // ---- D2: the settings of the same page ----
+
+    private val scaleX = SettingsSchema.byKey[SessionAdvice.SCALE_X] as Setting.ListChoice
+    private val files get() = ConfigStore(Fixture.context)
+    private val book by lazy { GameHelpStore(java.io.File(Fixture.context.cacheDir, "page-help"), ConfigGameValues(files)) }
+    private fun page(): GameSettingsViewModel =
+        AppContainer(Fixture.context).gameSettingsViewModelFactory(title).create(GameSettingsViewModel::class.java)
+            .also { vm -> Fixture.settleUntil { vm.ready.value } }
+    private fun saved(): String? = files.openGameConfig(title).let { h ->
+        try { h.getString(scaleX.section, scaleX.name) } finally { h.closeDiscard() }
+    }
+    private fun apply1x(): HelpEntry {
+        var done: Applied? = null
+        Fixture.io { done = book.apply(title, "scale-1x", mapOf(scaleX.key to "1"), emptyList(), trial = false) }
+        return (done as Applied.Done).entry
+    }
+
+    @Test fun anEditThePageHasNotSavedIsWhatSelfHelpReplaces() {
+        val page = page()
+        page.onListChanged(scaleX, "3")
+        val entry = apply1x()
+        assertEquals("3", entry.change[scaleX.key]!!.before)
+        assertEquals("the page shows it", "1", page.overrides.value[scaleX.key])
+        page.flush()
+        Fixture.settle()
+        assertEquals("leaving the page does not bring the 3 back", "1", saved())
+        Fixture.io { book.undo(title, entry.id) }
+        assertEquals("3" to "3", page.overrides.value[scaleX.key] to saved())
+    }
+
+    @Test fun backToTheGlobalValuesTakesWhatSelfHelpApplied() {
+        val page = page()
+        val entry = apply1x()
+        page.resetAll()
+        page.flush()
+        Fixture.settleUntil { saved() == null }
+        assertNull(saved())
+        var left: HelpEntry? = entry
+        Fixture.io { left = book.undo(title, entry.id) }
+        assertNull("nothing of it is left to undo", left)
     }
 
     @Test fun byControllerLargeText() = byController(1.3f, x360 = false)

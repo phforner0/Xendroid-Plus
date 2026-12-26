@@ -50,7 +50,8 @@ internal fun drawableStrip(strip: SessionStrip?): SessionStrip? =
 internal fun stripMarks(strip: SessionStrip): Map<StripMark, List<Int>> = StripMark.entries.associateWith { mark ->
     strip.fps.indices.filter { i ->
         when (mark) {
-            StripMark.SHADERS -> strip.compileMs[i] > 0 && strip.slow[i] > 0
+            // Both in the same second, not only in the same slice.
+            StripMark.SHADERS -> strip.slowCompiling[i] > 0
             StripMark.SOUND -> strip.concealed[i] > 0
             StripMark.HEAT -> strip.thermal[i] >= THERMAL_SEVERE || strip.batteryDeciC[i] >= SessionAdvice.HOT_BATTERY_C * 10
         }

@@ -41,7 +41,7 @@ data class RunReport(
     val help: List<ReportHelp> = emptyList(),
 )
 
-/** A change of the game's notebook as it leaves the phone: no session, driver or file of the player's. */
+/** A change of the game's notebook as it leaves the phone: no session, driver, file or server of the player's. */
 @Serializable
 data class ReportHelp(
     val rule: String,
@@ -59,6 +59,28 @@ data class ReportHelp(
 object RunReports {
     private val json = Json { prettyPrint = true; encodeDefaults = true }
     private val knownFormats = setOf("iso", "zar", "xex", "xcp")
+    /** Left out as the core leaves them out of its own list (xe_changed_settings.h). */
+    private val privateSections = setOf("Storage", "Profiles")
+    /** Servers, the room and the other consoles: they say who the player plays with. */
+    private val privateNetworkKeys = setOf("Network|systemlink_signaling_url", "Network|systemlink_stun_server",
+        "Network|systemlink_relay", "Network|systemlink_room", "Network|systemlink_peers", "Live|api_address", "Live|api_list")
+    private const val HIDDEN = "(hidden)"
+
+    private fun shared(key: String): Boolean = key.substringBefore('|') !in privateSections
+
+    /** A value of [key] as it may leave the phone; null and empty stay, they say what was done. */
+    private fun shared(key: String, value: String?): String? = when {
+        value.isNullOrEmpty() -> value
+        key in privateNetworkKeys -> HIDDEN
+        '/' in value || '\\' in value -> SessionFacts.A_PATH
+        else -> LogRedactor.redact(value)
+    }
+
+    /** A line of the session's settings, "Section|name = value". */
+    private fun sharedLine(line: String): String {
+        val key = line.substringBefore('=').trim()
+        return if (key in privateNetworkKeys && '=' in line) "$key = $HIDDEN" else LogRedactor.redact(line)
+    }
 
     /**
      * The share copy. The game path becomes its format only (the Title ID already names
@@ -76,7 +98,7 @@ object RunReports {
                 gamePath = "[game file]" + (format?.let { ".$it" } ?: ""),
                 profileXuid = null,
                 endReason = run.endReason?.let(LogRedactor::redact),
-                changedSettings = run.changedSettings?.map(LogRedactor::redact),
+                changedSettings = run.changedSettings?.map(::sharedLine),
                 changedInGame = run.changedInGame?.map(LogRedactor::redact),
                 nativeBacktrace = run.nativeBacktrace?.let { crash ->
                     crash.copy(thread = crash.thread?.let(LogRedactor::redact), cause = crash.cause?.let(LogRedactor::redact),
@@ -87,10 +109,11 @@ object RunReports {
             compatibility = compatibility.map { it.copy(note = LogRedactor.redact(it.note)) },
             strip = strip,
             help = help?.withoutPaths()?.entries.orEmpty().map { e ->
-                fun safe(value: String?) = value?.let(LogRedactor::redact)
                 ReportHelp(e.rule, e.source, e.state, e.verdict, e.why,
-                    e.change.mapValues { (_, c) -> Change(safe(c.before), safe(c.wrote), safe(c.globalBefore)) },
-                    e.appliedAt, e.kept, e.toGlobal)
+                    e.change.filterKeys(::shared).mapValues { (key, c) ->
+                        Change(shared(key, c.before), shared(key, c.wrote), shared(key, c.globalBefore))
+                    },
+                    e.appliedAt, e.kept.filter(::shared), e.toGlobal.filter(::shared))
             },
         )
     }

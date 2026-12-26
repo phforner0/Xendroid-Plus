@@ -28,12 +28,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
@@ -61,6 +64,7 @@ import xendroid.compose.sessions.RunState
 import xendroid.compose.sessions.SessionAdvice
 import xendroid.compose.sessions.SessionRun
 import xendroid.compose.sessions.SessionRuns
+import xendroid.compose.sessions.State
 import xendroid.compose.ui.design.BadgeTone
 import xendroid.compose.ui.design.Xd
 import xendroid.compose.ui.design.XdBadge
@@ -121,23 +125,30 @@ object SessionAdvicePrefs {
 @Composable
 fun SessionAdviceHost(gameName: suspend (titleId: String?, path: String) -> Pair<String?, String?>) {
     val context = LocalContext.current
-    AdviceHost { keep ->
+    AdviceHost(onReturn = {
+        if (withContext(Dispatchers.IO) { runCatching { SessionReviews.settle(context) }.getOrDefault(false) }) HelpChanges.count++
+    }) { keep ->
         withContext(Dispatchers.IO) { runCatching { SessionReviews.look(context, gameName, keep) }.getOrNull() }
     }
 }
 
-/** [look] is asked on every return to the app; its argument is the run of the sheet a recreated screen had. */
+/**
+ * [look] is asked on every return to the app; its argument is the run of the sheet a recreated
+ * screen had. [onReturn] comes with each one, whatever there is to show and whoever wants to see it.
+ */
 @Composable
-internal fun AdviceHost(look: suspend (keep: String?) -> SessionReview?) {
+internal fun AdviceHost(onReturn: suspend () -> Unit = {}, look: suspend (keep: String?) -> SessionReview?) {
     val scope = rememberCoroutineScope()
     var review by remember { mutableStateOf<SessionReview?>(null) }
     var looking by remember { mutableStateOf(false) }
     // The run whose sheet is up: it survives the screen being recreated (a change of font size).
     var onScreen by rememberSaveable { mutableStateOf<String?>(null) }
     val find by rememberUpdatedState(look)
+    val returned by rememberUpdatedState(onReturn)
     val owner = LocalLifecycleOwner.current
     DisposableEffect(owner) {
         val observer = LifecycleEventObserver { _, e ->
+            if (e == Lifecycle.Event.ON_RESUME) scope.launch { returned() }
             if (e == Lifecycle.Event.ON_RESUME && review == null && !looking) {
                 looking = true
                 scope.launch {
@@ -178,6 +189,14 @@ internal fun endingText(run: SessionRun): Int {
 private const val PRESS_GUARD_MS = 500L
 private val CONFIRM_KEYS = setOf(Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.ButtonA, Key.Spacebar)
 
+/** Whether the focus has to be somewhere: for a controller, or a keyboard on the touch look. Touch shows none. Asked when it has to move. */
+@Composable
+internal fun rememberKeepsFocus(): () -> Boolean {
+    val controller = Xd.controller
+    val input = LocalInputModeManager.current
+    return { controller || input.inputMode == InputMode.Keyboard }
+}
+
 /**
  * The sheet comes up by itself, maybe under a press. The main action waits [PRESS_GUARD_MS]
  * ([ready]), and [keys] drop a press that did not start after that.
@@ -208,7 +227,9 @@ fun SessionAdviceSheet(
     val context = LocalContext.current
     val book = notebook ?: remember(review) { SessionReviews.notebook(context, review) }
     val scope = rememberCoroutineScope()
-    var left by remember { mutableStateOf(review.advice) }
+    // What is left of [review], as the rules see it after each write.
+    var shown by remember { mutableStateOf(review) }
+    val left = shown.advice
     val writes = remember(review) { AdviceWrites(review.applied) }
     var others by rememberSaveable { mutableStateOf(false) }
     var less by rememberSaveable { mutableStateOf(false) }
@@ -236,36 +257,41 @@ fun SessionAdviceSheet(
     fun mute(mutedKey: String, finding: Finding) {
         SessionAdvicePrefs.mute(context, mutedKey)
         seen()
-        left = left - finding
-        if (left.isEmpty()) onDismiss()
+        shown = shown.with(shown.advice - finding)
+        if (shown.advice.isEmpty()) onDismiss()
     }
 
     @Composable
     fun Card(f: Finding, main: Boolean) {
         key(f.rule) {
             AdviceCard(
-                f, review, writes,
+                f, shown, writes,
                 // Only the one shown first takes the focus as the sheet opens.
                 initial = f.rule == review.advice.firstOrNull()?.rule, guard = guard,
-                onToggle = { seen(); writes.toggle(f, book, scope) }, onNotNow = { leave() }.takeIf { main },
+                onToggle = { seen(); writes.toggle(f, book, scope) { now -> shown = refreshed(shown, now, writes.touched) } }, onNotNow = { leave() }.takeIf { main },
             )
         }
     }
 
     XdSheet(onDismiss = ::leave, title = stringResource(R.string.adv_title, review.name), subtitle = summary(review.run), page = true,
         actions = {
-            XdButton(stringResource(R.string.common_close), ::leave, TOUCH_HEIGHT.focusRequester(closeFocus),
+            // With nothing to change the press the sheet came up under would land here.
+            XdButton(stringResource(R.string.common_close), { if (offersChange || guard.ready) leave() },
+                TOUCH_HEIGHT.focusRequester(closeFocus).then(if (offersChange) Modifier else guard.keys),
                 kind = if (offersChange) XdButtonKind.SECONDARY else XdButtonKind.PRIMARY)
         }) {
         // With nothing to change the sheet starts on Close.
         val leaveTouchMode = rememberLeaveTouchMode()
-        if (Xd.controller && !offersChange) LaunchedEffect(Unit) {
+        val keepsFocus = rememberKeepsFocus()
+        if (!offersChange) LaunchedEffect(Xd.controller) {
+            if (!keepsFocus()) return@LaunchedEffect
             leaveTouchMode()
             repeat(FOCUS_FRAMES) { withFrameNanos { } }
             runCatching { closeFocus.requestFocus() }
         }
-        // B closes what is open first, then the sheet.
-        BackHandler(enabled = others || less) {
+        val rest = left.drop(1)
+        // B closes what is open first, then the sheet. The last of the others may have gone from an open fold.
+        BackHandler(enabled = others && rest.isNotEmpty() || less) {
             val head = if (less) lessFocus else othersFocus
             if (less) less = false else others = false
             runCatching { head.requestFocus() }
@@ -273,9 +299,8 @@ fun SessionAdviceSheet(
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (strip != null) SessionStripChart(strip)
             left.firstOrNull()?.let { Card(it, main = true) }
-            val rest = left.drop(1)
             if (rest.isNotEmpty()) {
-                Fold(stringResource(R.string.adv_more, rest.size), others, { others = !others }, Modifier.focusRequester(othersFocus))
+                Fold(pluralStringResource(R.plurals.adv_more, rest.size, rest.size), others, { others = !others }, Modifier.focusRequester(othersFocus))
                 if (others) for (f in rest) Card(f, main = false)
             }
             SheetLine(stringResource(R.string.adv_q_report), {
@@ -303,12 +328,12 @@ fun SessionAdviceSheet(
         }
     }
 
-    report?.let { shown ->
-        RunReportDialog(shown, reportBusy, onShare = {
+    report?.let { ready ->
+        RunReportDialog(ready, reportBusy, onShare = {
             reportBusy = true
             scope.launch {
                 runCatching {
-                    val file = withContext(Dispatchers.IO) { SessionRuns.writeReport(context, shown) }
+                    val file = withContext(Dispatchers.IO) { SessionRuns.writeReport(context, ready) }
                     context.startActivity(diagnosticsShareIntent(context, file))
                 }.onFailure { reportFailed = true }
                 report = null
@@ -336,16 +361,22 @@ internal fun Fold(text: String, open: Boolean, onClick: () -> Unit, modifier: Mo
 internal class AdviceWrites(initial: Map<SessionAdvice.Rule, String>) {
     val applied = mutableStateMapOf<SessionAdvice.Rule, String>().apply { initial.forEach { (rule, id) -> put(rule, id) } }
     var said by mutableStateOf<Pair<SessionAdvice.Rule, Said>?>(null)
+    /** What was applied or undone here, and the last of it to be pressed. */
+    val touched = mutableSetOf<SessionAdvice.Rule>()
+    var last by mutableStateOf<SessionAdvice.Rule?>(null)
+        private set
     private var busy = false
 
-    /** Applies [f], or undoes it when it is applied. */
-    fun toggle(f: Finding, notebook: AdviceNotebook, scope: CoroutineScope) {
+    /** Applies [f], or undoes it when it is applied. [onWritten] gets what the rules say then. */
+    fun toggle(f: Finding, notebook: AdviceNotebook, scope: CoroutineScope, onWritten: (SessionReview) -> Unit) {
         // A second press while the first is writing would undo what it has not heard of yet.
         if (busy) return
         busy = true
+        last = f.rule
         said = null
         scope.launch {
             val entry = applied[f.rule]
+            var unfinished = false
             runCatching {
                 if (entry == null) {
                     when (val result = withContext(Dispatchers.IO) { notebook.apply(f) }) {
@@ -354,8 +385,19 @@ internal class AdviceWrites(initial: Map<SessionAdvice.Rule, String>) {
                     }
                 } else {
                     val left = withContext(Dispatchers.IO) { notebook.undo(entry) }
-                    applied.remove(f.rule)
+                    // Not finished: the game still has it, and pressing again tries again.
+                    unfinished = left?.state == State.UNDOING
+                    if (!unfinished) applied.remove(f.rule)
                     said = undoneSaid(left)?.let { f.rule to it }
+                }
+                touched += f.rule
+                runCatching { withContext(Dispatchers.IO) { notebook.again() } }.getOrNull()?.let { now ->
+                    // Looking again may have finished it.
+                    if (unfinished && f.rule !in now.applied) {
+                        applied.remove(f.rule)
+                        said = null
+                    }
+                    onWritten(now)
                 }
             }.onFailure { said = f.rule to Said(R.string.adv_save_failed) }
             busy = false
@@ -381,7 +423,7 @@ internal fun AdviceCard(
     review: SessionReview,
     writes: AdviceWrites,
     initial: Boolean,
-    /** Null where nothing comes up under a press. */
+    /** For the button the card comes up with; null where nothing comes up under a press. */
     guard: PressGuard?,
     onToggle: () -> Unit,
     onNotNow: (() -> Unit)?,
@@ -391,9 +433,18 @@ internal fun AdviceCard(
     val said = writes.said?.takeIf { it.first == f.rule }?.second
     // Apply and Undo take each other's place: the focus follows.
     val action = remember { FocusRequester() }
-    var pressed by remember { mutableStateOf(false) }
+    val pressed = writes.last == f.rule
+    // The one that takes the other's place waits too: the second press of a double one is not for it.
+    val held = remember(done) { if (pressed) PressGuard() else guard }
+    if (held != null && held !== guard) LaunchedEffect(held) {
+        delay(PRESS_GUARD_MS)
+        held.ready = true
+    }
+    val press = { if (held?.ready != false) onToggle() }
     val leaveTouchMode = rememberLeaveTouchMode()
-    if (Xd.controller && f.values.isNotEmpty() && (initial || pressed)) LaunchedEffect(done) {
+    val keepsFocus = rememberKeepsFocus()
+    if (f.values.isNotEmpty() && (initial || pressed)) LaunchedEffect(done, Xd.controller) {
+        if (!keepsFocus()) return@LaunchedEffect
         leaveTouchMode()
         repeat(FOCUS_FRAMES) { withFrameNanos { } }
         runCatching { action.requestFocus() }
@@ -402,7 +453,8 @@ internal fun AdviceCard(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(adviceText(Evidence(SessionAdvice.title(f))) ?: stringResource(R.string.adv_option), Modifier.weight(1f),
                 style = XdText.label, color = c.fg)
-            XdBadge(stringResource(certaintyText(f.certainty)), tone = certaintyTone(f.certainty))
+            // With no proof to show, how sure it is would be made up.
+            if (f.evidence.isNotEmpty()) XdBadge(stringResource(certaintyText(f.certainty)), tone = certaintyTone(f.certainty))
         }
         for (line in f.evidence.take(2)) adviceText(line)?.let { Text(it, style = XdText.bodySm, color = c.fg2) }
         f.against?.let { e -> adviceText(e)?.let { Text(stringResource(R.string.adv_against, it), style = XdText.bodySm, color = c.fg2) } }
@@ -414,13 +466,12 @@ internal fun AdviceCard(
         // Without values it only explains.
         if (f.values.isNotEmpty()) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val place = TOUCH_HEIGHT.focusRequester(action)
+                val place = TOUCH_HEIGHT.focusRequester(action).then(held?.keys ?: Modifier)
                 if (!done) {
-                    XdButton(stringResource(R.string.adv_apply), { if (guard?.ready != false) { pressed = true; onToggle() } },
-                        place.then(guard?.keys ?: Modifier), kind = XdButtonKind.PRIMARY, icon = XdIcons.check)
+                    XdButton(stringResource(R.string.adv_apply), press, place, kind = XdButtonKind.PRIMARY, icon = XdIcons.check)
                     if (onNotNow != null) XdButton(stringResource(R.string.adv_not_now), onNotNow, TOUCH_HEIGHT, kind = XdButtonKind.GHOST)
                 } else {
-                    XdButton(stringResource(R.string.xd_undo), { pressed = true; onToggle() }, place, icon = XdIcons.reset)
+                    XdButton(stringResource(R.string.xd_undo), press, place, icon = XdIcons.reset)
                 }
             }
         }
@@ -450,7 +501,9 @@ internal fun changeLines(values: Map<String, String?>, before: (String) -> Strin
 
 @Composable
 private fun scaleName(x: String?, y: String?): String = when {
-    x == null || y == null -> stringResource(R.string.adv_value_global)
+    x == null && y == null -> stringResource(R.string.adv_value_global)
+    // One of the two follows the global value.
+    x == null || y == null -> stringResource(R.string.adv_value_global).let { "${x?.plus("x") ?: it} / ${y?.plus("x") ?: it}" }
     x == y -> "${x}x"
     else -> "${x}x$y"
 }
@@ -523,6 +576,7 @@ internal fun adviceString(name: String): Int? = when (name) {
     "adv_r_driver_lost" -> R.string.adv_r_driver_lost
     "adv_r_driver_lost_unnamed" -> R.string.adv_r_driver_lost_unnamed
     "adv_r_crash_unknown" -> R.string.adv_r_crash_unknown
+    "adv_r_crash_elsewhere" -> R.string.adv_r_crash_elsewhere
     "adv_r_reset_game" -> R.string.adv_r_reset_game
     "adv_r_reset_profile" -> R.string.adv_r_reset_profile
     "adv_r_guard" -> R.string.adv_r_guard

@@ -45,11 +45,34 @@ class SessionStripTest {
 
     @Test fun aDayOfPlayStaysSmall() {
         val recorder = SessionStripRecorder()
-        repeat(86_400) { recorder.second(StripSecond(240, 10_000_000, 10_000_000, 10_000_000, 600, 6)) }
+        repeat(86_400) { recorder.second(StripSecond(240, 10_000_000, 10_000_000, 10_000_000, 600, 6, 10_000_000)) }
         val strip = recorder.snapshot()
         assertTrue(strip.fps.size <= 240)
         assertEquals(strip, strip.checked())
         assertEquals(Int.MAX_VALUE, strip.slow[0])                                       // held, not wrapped around
         assertTrue(Json { encodeDefaults = true }.encodeToString(strip).length < SessionStrip.MAX_BYTES)
+    }
+
+    @Test fun shadersAreMarkedOnlyWhenAHitchFellInTheSameSecond() {
+        val recorder = SessionStripRecorder()
+        // Slice 0: pipelines in one second, a hitch in another. Slice 1: both in the same second.
+        recorder.second(StripSecond(fps = 30, slow = 0, compileMs = 900, slowCompiling = 0))
+        recorder.second(StripSecond(fps = 30, slow = 3, compileMs = 0, slowCompiling = 0))
+        repeat(8) { recorder.second(StripSecond(fps = 30, slow = 0, compileMs = 0, slowCompiling = 0)) }
+        recorder.second(StripSecond(fps = 30, slow = 2, compileMs = 900, slowCompiling = 2))
+        val strip = recorder.snapshot().checked()!!
+        assertEquals(listOf(0, 2), strip.slowCompiling)
+        assertEquals(listOf(1), xendroid.compose.ui.advice.stripMarks(strip)[xendroid.compose.ui.advice.StripMark.SHADERS])
+        // A strip from before the field: not measured, so no mark.
+        val old = strip.copy(slowCompiling = emptyList()).checked()!!
+        assertEquals(listOf(-1, -1), old.slowCompiling)
+        assertNull(xendroid.compose.ui.advice.stripMarks(old)[xendroid.compose.ui.advice.StripMark.SHADERS])
+        assertNull(strip.copy(slowCompiling = listOf(1)).checked())                     // slices that do not line up
+    }
+
+    @Test fun theSameSecondCountIsJoinedWithItsSlices() {
+        val recorder = SessionStripRecorder(maxBuckets = 2)
+        repeat(25) { recorder.second(StripSecond(fps = 30, slowCompiling = 1)) }
+        assertEquals(listOf(20, 5), recorder.snapshot().slowCompiling)
     }
 }

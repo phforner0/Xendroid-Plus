@@ -131,4 +131,42 @@ class RunReportTest {
         assertTrue(RunReports.preview(report).any { "system-driver · kept" in it && "GPU|framerate_limit: global -> 30" in it })
         assertTrue(RunReports.build(run, events, notes, device, now = 99).help.isEmpty())
     }
+
+    @Test fun theHistoryLeavesOutStorageAndProfilesAndHidesPathsAndTheNetwork() {
+        val private = mapOf(
+            "Storage|content_loose_dirs" to "/storage/emulated/0/Joao Silva/DLC",
+            "Storage|content_root_secondary" to "/mnt/media_rw/1A2B/Joao/content",
+            "Profiles|profile_slot_0_xuid" to "E03000002B7C4D1A",
+            "Network|systemlink_signaling_url" to "https://joao.example.workers.dev",
+            "Network|systemlink_relay" to "relay.joao.net:30740",
+            "Network|systemlink_stun_server" to "stun.joao.net:19302",
+            "Network|systemlink_peers" to "joao-pc, casa.joao.net",
+            "Network|systemlink_room" to "JOAOHOUSE",
+            "Live|api_address" to "https://api.joao.net/",
+            "Live|api_list" to "api.joao.net,backup.joao.net",
+            "General|some_folder" to "/mnt/media_rw/1A2B/Joao Silva/x",
+            "General|a_windows_one" to "C:\\Joao\\x",
+            "GPU|framerate_limit" to "30",
+        )
+        val entry = HelpEntry(id = "i", rule = "reset-game", state = State.KEPT, appliedAt = 5, updatedAt = 5,
+            change = private.mapValues { Change(before = it.value, wrote = null, globalBefore = it.value) },
+            kept = listOf("Storage|content_loose_dirs", "GPU|framerate_limit"), toGlobal = listOf("Profiles|profile_slot_0_xuid"))
+        // The core's own list of the session has the network's too (it leaves out only Storage and Profiles, and the paths).
+        val said = run.copy(changedSettings = private.filterKeys { "Network" in it || "Live" in it }.map { "${it.key} = ${it.value}" } + "GPU|framerate_limit = 30")
+        val report = RunReports.build(said, events, notes, device, now = 99,
+            help = GameHelp(titleId = "4D5309C9", device = "d", entries = listOf(entry)))
+        assertTrue("Network|systemlink_room = (hidden)" in report.run.changedSettings!! && "GPU|framerate_limit = 30" in report.run.changedSettings!!)
+        val shared = report.help.single()
+        val text = Json.encodeToString(RunReport.serializer(), report) + RunReports.preview(report).joinToString("\n")
+        for (leak in listOf("Joao", "joao", "JOAO", "media_rw", "content_", "profile_slot", "E03000002B7C4D1A")) {
+            assertFalse("$leak in $text", leak in text)
+        }
+        assertEquals("30", shared.change.getValue("GPU|framerate_limit").before)
+        assertEquals("(a path)", shared.change.getValue("General|some_folder").before)
+        assertEquals("(a path)", shared.change.getValue("General|a_windows_one").globalBefore)
+        assertEquals("(hidden)", shared.change.getValue("Network|systemlink_room").before)
+        assertNull(shared.change.getValue("Network|systemlink_room").wrote)         // "back to global" is still said
+        assertEquals(listOf("GPU|framerate_limit"), shared.kept)
+        assertTrue(shared.toGlobal.isEmpty())
+    }
 }

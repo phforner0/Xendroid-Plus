@@ -93,8 +93,8 @@ class GameHelpStoreTest {
 
     @Test fun settingsThatCannotBeWrittenLeaveNoEntry() {
         settings.set(game, at2x)
-        settings.beforeWrite = { error("malformed TOML") }
-        assertEquals(Applied.Not(NotApplied.CHANGED), store().test1x())
+        settings.beforeWrite = { error("the disk is full") }
+        assertEquals("nothing else changed it", Applied.Not(NotApplied.FAILED), store().test1x())
         assertEquals(at2x, own())
         assertTrue(onDisk().entries.isEmpty())
     }
@@ -249,6 +249,52 @@ class GameHelpStoreTest {
         assertEquals(State.WAITING, store().reconcile(game).active!!.state)
     }
 
+    /** null -> 1 (A), the player's 3, 3 -> 1 (B): the 1 in the game is B's. */
+    @Test fun onlyTheNewestChangeOfASettingIsUndone() {
+        val a = store().apply(game, scaleRule, mapOf(x to "1"), base, trial = false).entry().id
+        settings.set(game, mapOf(x to "3"))
+        val b = store().apply(game, scaleRule, mapOf(x to "1"), base, trial = false).entry().id
+        assertEquals(setOf(b), store().undoable(game))
+        assertNull(store().undo(game, a))
+        assertEquals("the player's 3 is still to be had", mapOf(x to "1"), own())
+        assertEquals(State.UNDONE to emptyList<String>(), store().undo(game, b)!!.let { it.state to it.kept })
+        assertEquals(mapOf(x to "3"), own())
+        assertTrue(store().undoable(game).isEmpty())
+    }
+
+    @Test fun changesOnTopOfEachOtherAreUndoneOneByOne() {
+        settings.set(game, mapOf(limit to "60"))
+        val ids = listOf("45", "30").map { store().apply(game, "fps-30", mapOf(limit to it), base, trial = false).entry().id }
+        assertEquals(setOf(ids[1]), store().undoable(game))
+        store().undo(game, ids[1])
+        assertEquals("45" to setOf(ids[0]), own()[limit] to store().undoable(game))
+        store().undo(game, ids[0])
+        assertEquals("60", own()[limit])
+    }
+
+    /** An entry with a setting of its own and one the test in progress holds: also when the undo is finished later. */
+    @Test fun anUndoLeavesWhatATestInProgressHolds() {
+        for (dies in listOf(false, true)) {
+            settings.replaceAll(game, mapOf(x to "2", limit to "45"))
+            page().delete()
+            val reset = store().apply(game, "reset-game", mapOf(x to null, limit to null), base, trial = false).entry().id
+            settings.set(game, mapOf(x to "3"))
+            val test = store().apply(game, scaleRule, mapOf(x to null), base).entry().id
+            assertEquals(setOf(reset, test), store().undoable(game))
+            if (dies) {
+                settings.beforeWrite = { throw Died() }
+                died { store().undo(game, reset) }
+                store().reconcile(game)
+            } else store().undo(game, reset)
+            assertEquals(mapOf(limit to "45"), own())
+            val entries = store().help(game).entries
+            assertEquals(State.UNDONE to listOf(x), entries.first().let { it.state to it.kept })
+            assertEquals("the test goes on", test to State.WAITING, entries.last().let { it.id to it.state })
+            store().undo(game, test)
+            assertEquals(mapOf(x to "3", limit to "45"), own())
+        }
+    }
+
     @Test fun aDriverThatIsGoneGoesBackToTheGlobalOne() {
         settings.set(game, mapOf(driver to Sessions.TURNIP_PATH))
         val id = store().apply(game, "system-driver", mapOf(driver to ""), base).entry().id
@@ -256,6 +302,50 @@ class GameHelpStoreTest {
         val undone = store().undo(game, id)!!
         assertEquals(listOf(driver) to emptyList<String>(), undone.toGlobal to undone.kept)
         assertTrue(own().isEmpty())
+    }
+
+    @Test fun aDriverTakenOutAndSinceDeletedHasNoUndoLeft() {
+        settings.set(game, mapOf(driver to Sessions.TURNIP_PATH, limit to "45"))
+        val both = store().apply(game, "reset-game", mapOf(driver to null, limit to null), base).entry().id
+        settings.gone = setOf(Sessions.TURNIP_PATH)
+        val undone = store().undo(game, both)!!
+        assertEquals(mapOf(limit to "45"), own())
+        assertEquals(listOf(driver) to emptyList<String>(), undone.toGlobal to undone.kept)
+        assertTrue(store().undoable(game).isEmpty())
+        assertNull(store().undo(game, both))
+    }
+
+    @Test fun whatHasNoUndoIsNotSaidToHaveChanged() {
+        settings.set(game, mapOf(driver to Sessions.TURNIP_PATH, limit to "45"))
+        val out = store().apply(game, "system-driver", mapOf(driver to null), base, trial = false).entry().id
+        val other = store().apply(game, "fps-30", mapOf(limit to "30"), base, trial = false).entry().id
+        settings.gone = setOf(Sessions.TURNIP_PATH)
+        fun now() = store().standing(game).let { it.undoable to it.stays }
+        assertEquals("the driver is still out, with nothing to go back to", setOf(other) to setOf(out), now())
+        settings.onRead = { error("malformed TOML") }
+        assertEquals("not known: as it was", emptySet<String>() to setOf(out, other), now())
+        settings.onRead = {}
+        settings.set(game, mapOf(driver to "/another.so", limit to "40"))
+        assertEquals("the player changed both", emptySet<String>() to emptySet<String>(), now())
+    }
+
+    @Test fun anUndoFinishedByTheNextPressIsReturned() {
+        settings.set(game, at2x)
+        val id = store().test1x(trial = false).entry().id
+        settings.beforeWrite = { error("no space") }
+        assertEquals(State.UNDOING, store().undo(game, id)!!.state)
+        settings.beforeWrite = {}
+        assertEquals(State.UNDONE, store().undo(game, id)!!.state)
+        assertEquals(at2x, own())
+        assertNull("nothing left", store().undo(game, id))
+    }
+
+    @Test fun settingsThatCannotBeReadStillShowTheHistory() {
+        settings.set(game, at2x)
+        store().test1x(trial = false)
+        settings.onRead = { error("malformed TOML") }
+        assertTrue(store().undoable(game).isEmpty())
+        assertEquals(1, store().reconcile(game).entries.size)
     }
 
     @Test fun aRemovedValueRemembersTheGlobalOne() {
@@ -289,14 +379,37 @@ class GameHelpStoreTest {
         assertTrue("aNewDriverReopensIt", offers1x(slowAt2x(Sessions.TURNIP_NEWER)))
     }
 
-    @Test fun anUndoWithoutAnAnswerMayBeOfferedOnceMore() {
+    @Test fun whatThePlayerUndidIsNotOfferedAgain() {
         settings.set(game, at2x)
         val facts = slowAt2x()
-        repeat(2) {
-            assertTrue("$it", offers1x(facts))
-            store().undo(game, store().test1x(listOf(facts.digest())).entry().id)
-        }
+        assertTrue(offers1x(facts))
+        store().undo(game, store().test1x(listOf(facts.digest()), trial = false).entry().id)
+        assertEquals(listOf(Verdict.INCONCLUSIVE to true), store().help(game).tried.map { it.verdict to it.undone })
         assertFalse(offers1x(facts))
+        assertTrue("another driver", offers1x(slowAt2x(Sessions.TURNIP_NEWER)))
+    }
+
+    @Test fun aTestWithoutAnAnswerMayBeOfferedOnceMore() {
+        val facts = slowAt2x()
+        repeat(2) {
+            settings.set(game, at2x)
+            assertTrue("$it", offers1x(facts))
+            val id = store().test1x(listOf(facts.digest())).entry().id
+            store().update(game, id) { e -> e.copy(state = State.CLOSED, why = listOf(Why.TIME)) }
+        }
+        assertEquals(listOf(false, false), store().help(game).tried.map { it.undone })
+        settings.set(game, at2x)
+        assertFalse(offers1x(facts))
+    }
+
+    /** It ended without an answer, and only later the player undid it. */
+    @Test fun undoingAnEndedTestIsRememberedOnTheSameLine() {
+        settings.set(game, at2x)
+        val id = store().test1x().entry().id
+        store().update(game, id) { it.copy(state = State.CLOSED, why = listOf(Why.TIME)) }
+        assertFalse(store().help(game).tried.single().undone)
+        store().undo(game, id)
+        assertTrue(store().help(game).tried.single().undone)
     }
 
     @Test fun triedIsOfTheSessionThatSuggestedIt() {
@@ -307,7 +420,7 @@ class GameHelpStoreTest {
         val result = session().digest()
         store().update(game, id) { it.copy(state = State.READY, verdict = Verdict.CLOSED_ITSELF, result = result) }
         store().undo(game, id)
-        assertEquals(Tried("system-driver", "$driver=", Verdict.CLOSED_ITSELF, Sessions.TURNIP.key, "0.6.1", "00112233AABBCCDD", now), store().help(game).tried.single())
+        assertEquals(Tried("system-driver", "$driver=", Verdict.CLOSED_ITSELF, Sessions.TURNIP.key, "0.6.1", "00112233AABBCCDD", now, undone = true), store().help(game).tried.single())
     }
 
     @Test fun aBadChangeThatWasKeptIsRememberedOnce() {
@@ -372,6 +485,35 @@ class GameHelpStoreTest {
         assertTrue(store().help(game).tried.isEmpty())
     }
 
+    /** The clock went back after a rollback already written down: what the player changes next is the player's. */
+    @Test fun anOldRollbackSaysNothingOfALaterTest() {
+        val fast = "CPU|a64_fast_vmx_estimates"
+        settings.set(game, mapOf(fast to "true"))
+        launchAfterAFailure()
+        assertEquals(Source.GUARD, store().reconcile(game).entries.single().source)
+        now -= 3_600_000
+        val id = store().apply(game, "x", mapOf(fast to "true"), base).entry().id
+        settings.replaceAll(game, emptyMap())
+        val entry = store().reconcile(game).entries.single { it.id == id }
+        assertEquals(State.CLOSED to listOf(Why.CHANGED_BY_HAND), entry.state to entry.why)
+        assertNull(entry.verdict)
+    }
+
+    /** The rollback of a clock an hour behind the last one written down is another one. */
+    @Test fun aNewRollbackCountsAlsoWhenTheClockWentBack() {
+        settings.set(game, at2x + ("CPU|a64_fast_vmx_estimates" to "true"))
+        guard().run { markBootPending(game, own()); markBootHealthy() }
+        store().test1x()
+        launchAfterAFailure()
+        store().reconcile(game)
+        now -= 3_600_000
+        guard().run { markBootPending(game, own()); markBootHealthy() }
+        val id = store().test1x().entry().id
+        launchAfterAFailure()
+        val entry = store().reconcile(game).entries.single { it.id == id }
+        assertEquals(State.CLOSED to listOf(Why.AUTO_REVERTED), entry.state to entry.why)
+    }
+
     @Test fun aRollbackNotAppliedClaimsNothing() {
         settings.set(game, at2x)
         store().test1x()
@@ -388,12 +530,40 @@ class GameHelpStoreTest {
         assertEquals(listOf(Verdict.NOT_OPEN), help.tried.map { it.verdict })
     }
 
+    // ---- back in the app ----
+
+    @Test fun whatIsHalfDoneIsFinishedForEveryGame() {
+        val other = "4D530002"
+        settings.set(game, at2x)
+        settings.set(other, at2x)
+        store().apply(other, scaleRule, to1x, base, trial = false)
+        val id = store().test1x(trial = false).entry().id
+        settings.beforeWrite = { throw Died() }
+        died { store().undo(game, id) }
+        File(help, "notes.json").writeText("\"state\":\"UNDOING\"")
+        assertTrue(store().reconcileOpen())
+        assertEquals(at2x, own())
+        assertEquals(State.UNDONE, onDisk().entries.single().state)
+        assertEquals("1", settings.all(other)[x])
+        assertFalse("nothing left to do", store().reconcileOpen())
+    }
+
+    @Test fun lookingForWhatIsHalfDoneTouchesNoSettingsWhenThereIsNone() {
+        assertFalse(store().reconcileOpen())
+        assertFalse("no folder is made for it", help.exists())
+        settings.set(game, at2x)
+        store().test1x(trial = false)
+        settings.onRead = { fail("read") }
+        assertFalse(store().reconcileOpen())
+    }
+
     // ---- two at once ----
 
     @Test fun nobodySeesAChangeHalfDone() {
         settings.set(game, at2x)
         val inside = CountDownLatch(1)
         val go = CountDownLatch(1)
+        val back = CountDownLatch(1)
         settings.beforeWrite = {
             // The other process cannot come in either.
             RandomAccessFile(File(help, ".lock"), "rw").use { file ->
@@ -413,13 +583,25 @@ class GameHelpStoreTest {
             val entry = writer.get(20, TimeUnit.SECONDS).entry()
             assertEquals(State.WAITING, reader.get(20, TimeUnit.SECONDS).entries.single().state)
             // The same on the way back.
-            settings.beforeWrite = { inside.countDown(); Thread.sleep(200) }
+            val undoing = CountDownLatch(1)
+            settings.beforeWrite = {
+                RandomAccessFile(File(help, ".lock"), "rw").use { file ->
+                    try { file.channel.tryLock(); fail("the file lock is free") } catch (_: OverlappingFileLockException) { }
+                }
+                undoing.countDown()
+                assertTrue(back.await(20, TimeUnit.SECONDS))
+            }
             val undo = pool.submit<HelpEntry?> { store().undo(game, entry.id) }
-            Thread.sleep(50)
-            assertEquals(State.UNDONE, store().help(game).entries.single().state)
+            assertTrue(undoing.await(20, TimeUnit.SECONDS))
+            val late = pool.submit<GameHelp> { store().help(game) }
+            Thread.sleep(200)
+            assertFalse("it waits for the undo to be done", late.isDone)
+            back.countDown()
+            assertEquals(State.UNDONE, late.get(20, TimeUnit.SECONDS).entries.single().state)
             assertEquals(State.UNDONE, undo.get(20, TimeUnit.SECONDS)!!.state)
         } finally {
             go.countDown()
+            back.countDown()
             pool.shutdownNow()
         }
     }
@@ -606,6 +788,12 @@ class GameHelpStoreTest {
         val shared = Json.encodeToString(store().help(game).withoutPaths())
         assertFalse(shared, "/data" in shared || "/storage" in shared || "lib.so" in shared)
         assertTrue(SessionFacts.A_PATH in shared && "$limit=30" in shared)
+    }
+
+    @Test fun theSystemDriverIsNotAPath() {
+        val wrote = "$driver=;Vulkan|vulkan_validation=false"
+        val kept = GameHelp(titleId = game, device = "d", tried = listOf(Tried("x", wrote, Verdict.WORSE))).withoutPaths()
+        assertEquals(wrote, kept.tried.single().wrote)
     }
 
     @Test fun onlyApplyAndUndoTouchTheSettings() {

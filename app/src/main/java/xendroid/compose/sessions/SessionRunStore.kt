@@ -176,7 +176,10 @@ class SessionRunStore(
 
     fun heartbeat(runId: String, performance: RunPerformance? = null,
                   driver: xendroid.compose.driver.DriverIdentity? = null,
-                  moduleHashes: List<String> = emptyList(), strip: SessionStrip? = null): SessionRun? = transition(runId, strip) { run, now ->
+                  moduleHashes: List<String> = emptyList(), strip: SessionStrip? = null): SessionRun? = transition(runId, strip,
+        // Written late, after a newer one: it would take seconds, and the strip, back.
+        stale = { run -> performance != null && run.performance.let { it != null && performance.seconds < it.seconds } },
+    ) { run, now ->
         run.copy(lastSeenAt = now, performance = performance ?: run.performance, driver = run.driver ?: driver,
             moduleHashes = mergeHashes(run.moduleHashes, moduleHashes))
     }
@@ -190,13 +193,21 @@ class SessionRunStore(
         run.copy(state = RunState.ENDING, lastSeenAt = now, endReason = reason.take(200))
     }
 
-    /** Final transition by the run's own process. A run that is already final is left as it is. */
+    /** Run time a summary accounts for, paused or not: it only grows along a run. */
+    private val RunPerformance.seconds get() = sampledSeconds + idleSeconds
+
+    /**
+     * Final transition by the run's own process. A run that is already final is left as it is.
+     * [changedKeys]: what the host saw change in the menu, in case its own write never ran.
+     */
     fun finish(runId: String, state: RunState, reason: String, performance: RunPerformance? = null,
-               strip: SessionStrip? = null): SessionRun? {
+               strip: SessionStrip? = null, changedKeys: Collection<String> = emptyList()): SessionRun? {
         require(state.final) { "Not a final state" }
         return transition(runId, strip) { run, now ->
             run.copy(state = state, endedAt = now, lastSeenAt = now, endReason = run.endReason ?: reason.take(200),
-                performance = performance ?: run.performance)
+                performance = performance ?: run.performance,
+                changedInGame = if (changedKeys.isEmpty()) run.changedInGame else withChanged(run.changedInGame, changedKeys))
+                .withoutFalseNotOpened()
         }
     }
 
@@ -204,15 +215,27 @@ class SessionRunStore(
     fun lastRun(titleId: String): SessionRun? =
         runs().firstOrNull { it.titleId.equals(titleId, ignoreCase = true) && it.state.final }
 
-    /** Replaces the flight recorder log of a run (C01); ignored once the run record is gone. */
-    fun saveEvents(runId: String, log: RunEventLog) = locked {
-        if (file(runId).isFile) ArchiveFiles.atomicText(eventsFile(runId), json.encodeToString(log))
+    /**
+     * Replaces the flight recorder log of a run (C01). Refused once the run is final or gone, and
+     * when the log on disk has recorded more: flushes may be written out of order.
+     */
+    fun saveEvents(runId: String, log: RunEventLog): Unit = locked {
+        val run = read(file(runId))
+        if (run == null || run.state.final) return@locked
+        val kept = readEvents(runId)
+        if (kept != null && kept.recorded > log.recorded) return@locked
+        ArchiveFiles.atomicText(eventsFile(runId), json.encodeToString(log))
     }
 
+    /** Events recorded so far, the ones the ring dropped included. */
+    private val RunEventLog.recorded get() = dropped + events.size
+
     /** The run's last flushed flight recorder log; null when there is none or it is damaged. */
-    fun events(runId: String): RunEventLog? = locked {
+    fun events(runId: String): RunEventLog? = locked { readEvents(runId) }
+
+    private fun readEvents(runId: String): RunEventLog? {
         val file = eventsFile(runId)
-        runCatching {
+        return runCatching {
             if (!file.isFile || file.length() > 256 * 1024) null
             else json.decodeFromString<RunEventLog>(file.readText())
         }.getOrNull()
@@ -228,11 +251,20 @@ class SessionRunStore(
 
     /** The player changed [keys] in the game's own menu; they stay listed even if changed back. */
     fun changedInGame(runId: String, keys: Collection<String>): SessionRun? = transition(runId) { run, now ->
-        val clean = keys.map { key -> key.filter { it >= ' ' }.trim().take(MAX_KEY_CHARS) }.filter { it.isNotEmpty() }
-        val all = (run.changedInGame.orEmpty() + clean).distinct().take(MAX_CHANGED_KEYS)
+        val all = withChanged(run.changedInGame, keys)
         // A slider reports every step: only a new key is worth a write.
         if (all == run.changedInGame) run else run.copy(lastSeenAt = now, changedInGame = all)
     }
+
+    private fun withChanged(known: List<String>?, keys: Collection<String>): List<String> =
+        (known.orEmpty() + keys.map { key -> key.filter { it >= ' ' }.trim().take(MAX_KEY_CHARS) }.filter { it.isNotEmpty() })
+            .distinct().take(MAX_CHANGED_KEYS)
+
+    /** R9: a file the core did not take, or a session left before the guard was sure, is no proof the game does not open. */
+    private fun SessionRun.withoutFalseNotOpened(): SessionRun =
+        if (opened == false && state.final && !SessionAdvice.didNotOpen(this)) {
+            copy(opened = null)
+        } else this
 
     /** The run's last written strip; null when there is none or it is damaged. */
     fun strip(runId: String): SessionStrip? = locked {
@@ -244,10 +276,11 @@ class SessionRunStore(
     }
 
     /** [strip] is written with the record, under the same lock; the record comes first and never depends on it. */
-    private fun transition(runId: String, strip: SessionStrip? = null, change: (SessionRun, Long) -> SessionRun): SessionRun? = locked {
+    private fun transition(runId: String, strip: SessionStrip? = null, stale: (SessionRun) -> Boolean = { false },
+                           change: (SessionRun, Long) -> SessionRun): SessionRun? = locked {
         val file = file(runId)
         val current = read(file) ?: return@locked null
-        if (current.state.final) return@locked current
+        if (current.state.final || stale(current)) return@locked current
         change(current, clock()).also { if (it !== current) write(it) }.also {
             if (strip != null && strip.fps.isNotEmpty()) runCatching {
                 val text = json.encodeToString(strip)
@@ -286,7 +319,7 @@ class SessionRunStore(
                 ?: run.endReason ?: process.reason
                 ?: "process ended without finishing the run"
             run.copy(state = state, endedAt = run.lastSeenAt, endReason = reason,
-                nativeBacktrace = process.backtrace ?: run.nativeBacktrace).also(::write)
+                nativeBacktrace = process.backtrace ?: run.nativeBacktrace).withoutFalseNotOpened().also(::write)
         }
     }
 
@@ -319,6 +352,8 @@ class SessionRunStore(
         const val FATAL = ".fatal"
         const val STRIP = ".strip"
         const val NATIVE_CRASH = "native crash: "
+        /** The host's reason when the player gives up waiting for the start. */
+        const val CANCELLED = "cancelled while starting"
         const val MAX_MODULE_HASHES = 16
         // The core lists at most 200 and says when there were more (xe_changed_settings.h).
         const val MAX_SETTINGS = 201

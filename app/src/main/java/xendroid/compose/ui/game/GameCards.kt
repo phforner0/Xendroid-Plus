@@ -258,9 +258,9 @@ class GameCards(
         }
         val context = LocalContext.current.applicationContext
         val helpTitle = xendroid.compose.ui.advice.titleIdOf(info?.titleId ?: game.titleId)
-        val history by produceState<xendroid.compose.sessions.GameHelp?>(null, helpTitle, xendroid.compose.ui.advice.HelpChanges.count) {
+        val history by produceState<xendroid.compose.sessions.GameHelp?>(null, helpTitle, run?.runId, xendroid.compose.ui.advice.HelpChanges.count) {
             value = helpTitle?.let {
-                withContext(Dispatchers.IO) { runCatching { xendroid.compose.sessions.GameHelps.store(context).help(it) }.getOrNull() }
+                withContext(Dispatchers.IO) { runCatching { xendroid.compose.sessions.GameHelps.store(context).reconcile(it) }.getOrNull() }
             }
         }
         var choosing by remember { mutableStateOf(false) }
@@ -284,7 +284,7 @@ class GameCards(
                 }
             }
             // After "Share report" in the order, so the page keeps where it starts and how it steps.
-            if (helpTitle != null) key(helpTitle) { xendroid.compose.ui.advice.GameHelpCard(helpTitle, game.name, chosen) }
+            if (helpTitle != null) key(helpTitle) { xendroid.compose.ui.advice.GameHelpCard(helpTitle, game.name, chosen, newest = run?.runId) }
         }
         if (choosing) RunsSheet(runs, chosen, onPick = { picked = it.runId; choosing = false }, onDismiss = { choosing = false })
     }

@@ -132,4 +132,15 @@ class ArchiveFilesTest {
         }
         assertEquals(1, attempts)
     }
+
+    @Test fun losingTheRaceToCreateTheLockedFolderIsNotAFailure() {
+        val path = File(folder.root, "made-by-another").path
+        // As File answers when another thread creates it between the check and the mkdirs.
+        val beaten = object : File(path) {
+            override fun mkdirs(): Boolean { File(path).mkdirs(); return false }
+        }
+        assertEquals(7, withDirectoryLock(beaten) { 7 })
+        val blocked = folder.newFile("not-a-folder")
+        assertThrows(IllegalStateException::class.java) { withDirectoryLock(blocked) { 7 } }
+    }
 }

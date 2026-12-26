@@ -579,6 +579,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val changesThread = Dispatchers.IO.limitedParallelism(1)
     // Not the activity's scope: a change made just before leaving the game still reaches the file.
     private val changesScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + changesThread)
+    // The run's record (events, heartbeat, menu keys), written one at a time in the order asked
+    // for. Not the activity's scope either: what is asked for on the way out still runs.
+    private val recordScope = kotlinx.coroutines.CoroutineScope(
+        kotlinx.coroutines.SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    /** What the player changed in the menu during this run (main thread): finish() takes it. */
+    private val menuChangedKeys = LinkedHashSet<String>()
     private val sessionChanges = mutableIntStateOf(0)
     /** How many of them may become every game's (a recommended profile's stay the game's own). */
     private val globalChanges = mutableIntStateOf(0)
@@ -1490,7 +1496,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun flushRunEvents() {
         val id = runId ?: return
         val log = runEvents.snapshotIfChanged() ?: return
-        lifecycleScope.launch(Dispatchers.IO) {
+        recordScope.launch {
             runCatching { xendroid.compose.sessions.SessionRuns.store().saveEvents(id, log) }
                 .onFailure { Log.w(TAG, "Saving the run events failed", it) }
         }
@@ -2265,6 +2271,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         )
     }
 
+    /** The game's self-help notebook against what its settings hold now. Reads and writes files. */
+    private fun reconcileGameHelp(titleId: String) {
+        runCatching { xendroid.compose.sessions.GameHelps.store(applicationContext).reconcile(titleId) }
+            .onFailure { Log.w(TAG, "Settling the game's self-help notebook failed", it) }
+    }
+
     private fun evaluateProfileBootGuardBeforeLaunch(gamePath: String): String? = runCatching {
         if (bootCancelled) return@runCatching null
         val titleId = resolveBootTitleId(gamePath)
@@ -2273,6 +2285,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         bootGuardTitleId = titleId
         if (bootCancelled) return@runCatching null
         val store = ConfigStore(applicationContext)
+        // What a dead process left half done is settled before the guard reads the game's values.
+        reconcileGameHelp(titleId)
         val currentOverrides = readGameOverridesForGuard(store, titleId)
         val previousPending = profileBootGuard.recordFor(titleId)?.pending
         val decision = profileBootGuard.evaluateBeforeLaunch(
@@ -2288,6 +2302,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             is ProfileBootGuard.RollbackDecision.RollbackTo -> {
                 if (bootCancelled) return@runCatching null
                 applyGameOverridesForGuard(store, titleId, decision.targetOverrides)
+                // The notebook learns at once that the guard put settings back.
+                reconcileGameHelp(titleId)
                 if (bootCancelled) return@runCatching null
                 profileBootGuard.markBootPending(titleId, decision.targetOverrides, pid = Process.myPid())
                 Log.w(TAG, "ProfileBootGuard rolled back $titleId (${decision.reason})")
@@ -2910,6 +2926,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         guestFrames = guestFrames,
                                         fpsLimit = session.fpsLimit(),
                                         displayHz = currentOutputHz(),
+                                        menuOpen = menuState.value.open,
                                     )
                                     runPerformance.frameTimes(frameTimes)
                                     performancePanel.frameTimes(frameTimes)
@@ -3008,6 +3025,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                             null -> {}
                                         }
                                     }
+                                    // The heartbeat's temperature belongs to the second about to close,
+                                    // or the strip saved with it goes without.
+                                    val beatAtMs = android.os.SystemClock.elapsedRealtime()
+                                    val heartbeatDue = activeRun != null && beatAtMs - lastRunHeartbeatMs >= 30_000
+                                    if (heartbeatDue) runPerformance.battery(xendroid.compose.sessions.SessionRuns.batteryCelsius(applicationContext))
                                     // Closes this second: hitches against pipeline creation, and the strip.
                                     runPerformance.endSecond(lastThermalStatus)?.let(runStrip::second)
                                     val audioStatsNow = session.audioRunStats()
@@ -3060,10 +3082,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                             .onFailure { Log.w(TAG, "Building the performance panel failed", it) }.getOrNull()
                                     } else null
                                     // Bounds the play time of a run that later dies without finishing.
-                                    val nowMs = android.os.SystemClock.elapsedRealtime()
-                                    if (activeRun != null && nowMs - lastRunHeartbeatMs >= 30_000) {
-                                        lastRunHeartbeatMs = nowMs
-                                        runPerformance.battery(xendroid.compose.sessions.SessionRuns.batteryCelsius(applicationContext))
+                                    if (heartbeatDue && activeRun != null) {
+                                        lastRunHeartbeatMs = beatAtMs
                                         val summary = runPerformance.snapshot()
                                         val strip = runStrip.snapshot()
                                         val driver = session.activeDriverIdentity()
@@ -3071,7 +3091,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                             driverRecorded = true
                                             recordEvent("driver", driver.label)
                                         }
-                                        lifecycleScope.launch(Dispatchers.IO) {
+                                        recordScope.launch {
                                             val modules = runCatching { session.moduleHashes() }.getOrDefault(emptyList())
                                             runCatching { xendroid.compose.sessions.SessionRuns.store().heartbeat(activeRun, summary, driver, modules, strip) }
                                         }
@@ -3822,7 +3842,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 xendroid.compose.sessions.SessionRuns.store().finish(id,
                     if (failure != null) xendroid.compose.sessions.RunState.FAILED else xendroid.compose.sessions.RunState.ENDED,
                     failure ?: if (isFinishing) "activity finished" else "activity destroyed by the system",
-                    runPerformance.snapshot(), runStrip.snapshot())
+                    runPerformance.snapshot(), runStrip.snapshot(), menuChangedKeys.toList())
             }.onFailure { Log.w(TAG, "Finishing the session run record failed", it) }
         }
 
@@ -4987,6 +5007,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.PERFORMANCE_HINTS -> {
                 performanceHints.requested = !performanceHints.requested
                 syncPerformanceHints()
+                // Before Android 12 the switch changes nothing that runs.
+                if (Build.VERSION.SDK_INT >= 31) noteMenuChange(InGameChanges.APP + "performance_hints")
             }
             InGameAction.EXTERNAL_DISPLAY -> externalDisplay?.cycle()
             InGameAction.SECONDARY_DASHBOARD -> {
@@ -5044,7 +5066,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             InGameAction.SUSTAINED_PERFORMANCE -> {
                 val enabled = !sustainedMode.value
                 sustainedAvailable.value = sustainedPerformance(this, enabled)
-                if (sustainedAvailable.value) sustainedMode.value = enabled
+                if (sustainedAvailable.value) {
+                    sustainedMode.value = enabled
+                    noteMenuChange(InGameChanges.APP + "sustained_performance")
+                }
             }
             InGameAction.MUTE -> {
                 val current = session.audioVolume()
@@ -5053,7 +5078,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
             InGameAction.IMPORT_LSFG_DLL -> if (!importingLsfg) lsfgPicker.launch(arrayOf("application/octet-stream", "application/x-msdownload", "*/*"))
             InGameAction.CLEAR_LSFG_CACHE -> {
-                if (session.presentationState().engine == 1) {
+                val generation = session.presentationState()
+                if (generation.engine == 1) {
+                    if (generation.requested) noteMenuChange(InGameChanges.APP + "lsfg")
                     session.setFrameGeneration(false, fgPreset.intValue, currentOutputHz())
                     restoreGenerationCap()
                     releaseFrameGenerationRefresh()
@@ -5457,6 +5484,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         val previousZeroFgMode = session.zeroFgMode()
         session.setLsfg(enabled, cache, hz, lsfgMultiplier.intValue)
+        // Past the returns above: switched on or off, or changed while it runs.
+        noteMenuChange(InGameChanges.APP + "lsfg")
         noteZeroFgStoppedForLegacy(previousZeroFgMode, enabled)
         if (enabled) recordEvent("lsfg", plan?.let { "target ${it.target}/s: ${it.multiplier}x from ${it.cap} FPS" }
             ?: "${lsfgMultiplier.intValue}x by hand")
@@ -5472,6 +5501,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (enabled) prepareGenerationCap(hz) else { restoreGenerationCap(); releaseFrameGenerationRefresh() }
         val previousZeroFgMode = session.zeroFgMode()
         session.setFrameGeneration(enabled, fgPreset.intValue, hz)
+        // A preset picked while Win-FG is off changes nothing that runs.
+        if (action == InGameAction.WINFG || enabled) noteMenuChange(InGameChanges.APP + "winfg")
         noteZeroFgStoppedForLegacy(previousZeroFgMode, enabled)
         presentationState.value = session.presentationState()
     }
@@ -5716,8 +5747,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** Settings changed while the game runs, on the run's record: such a session answers for no test. */
     private fun noteMenuChange(vararg keys: String) {
+        menuChangedKeys += keys
         val id = runId ?: return
-        changesScope.launch {
+        recordScope.launch {
             runCatching { xendroid.compose.sessions.SessionRuns.store().changedInGame(id, keys.toList()) }
                 .onFailure { Log.w(TAG, "Recording a menu change failed", it) }
         }

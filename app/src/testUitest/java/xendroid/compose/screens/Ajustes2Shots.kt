@@ -465,7 +465,7 @@ class Ajustes2Shots {
         // The session's chart: a slower middle, with shaders being built early and late sound in it.
         val strip = xendroid.compose.sessions.SessionStrip(bucketSeconds = 80,
             fps = List(40) { if (it in 12..25) 33 else if (it % 3 == 0) 60 else 45 },
-            slow = List(40) { if (it < 4) 6 else 0 }, compileMs = List(40) { if (it < 4) 900 else 0 },
+            slow = List(40) { if (it < 4) 6 else 0 }, slowCompiling = List(40) { if (it < 4) 6 else 0 }, compileMs = List(40) { if (it < 4) 900 else 0 },
             concealed = List(40) { if (it in 14..18) 40 else 0 })
         advice(session(xendroid.compose.sessions.RunState.ENDED, 53, "user exit", perf),
             xendroid.compose.sessions.SessionAdvice.FPS_LIMIT to "60", strip = strip)

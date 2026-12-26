@@ -83,6 +83,22 @@ class GameHelpStore(
     fun reconcile(titleId: String): GameHelp = locked { settle(name(titleId)).help }
 
     /**
+     * [reconcile] for every game with a change that is not finished; true when that changed a
+     * notebook. For every return to the app: with none, it only looks for the word in the files.
+     */
+    fun reconcileOpen(): Boolean {
+        var changed = false
+        for (file in root.listFiles { f -> f.name.endsWith(JSON) }.orEmpty()) attempt {
+            if (UNFINISHED.containsMatchIn(file.readText())) locked {
+                val title = name(file.name.removeSuffix(JSON))
+                val was = load(title).help
+                if (settle(title).help != was) changed = true
+            }
+        }
+        return changed
+    }
+
+    /**
      * Changes the game's own values to [writes] (null: back to the global one). [base]: the
      * session that suggested it, then the earlier ones it compares with. [trial]: the change waits
      * for a session to be judged by; without it, it is kept at once.
@@ -106,13 +122,13 @@ class GameHelpStore(
         if (changing(entry).isEmpty()) return Applied.Not(NotApplied.ALREADY)
         // Without a record there would be no way back: if this fails, the setting is not touched.
         save(title, help.copy(entries = help.entries + entry), loaded.damaged)
-        val written = attempt { values.swap(title, before, writes) }
-            // It failed somewhere: the settings say whether it was before or after they were replaced.
-            ?: attempt { holds(entry, values.read(title, writes.keys)) }
+        val swapped = attempt { values.swap(title, before, writes) }
+        // It failed somewhere: the settings say whether it was before or after they were replaced.
+        val written = swapped ?: attempt { holds(entry, values.read(title, writes.keys)) }
             ?: return Applied.Not(NotApplied.FAILED)      // not even readable now: the next look settles it
         if (!written) {
             attempt { save(title, help) }
-            return Applied.Not(NotApplied.CHANGED)
+            return Applied.Not(if (swapped == null) NotApplied.FAILED else NotApplied.CHANGED)
         }
         // From here on it is done: if this write fails, the next look makes it from the settings.
         val done = clock().let { entry.copy(state = applied(entry), appliedAt = it, updatedAt = it) }
@@ -121,12 +137,24 @@ class GameHelpStore(
     }
 
     /** The entries that can be undone: the game still holds something they wrote, whatever became of them. */
-    fun undoable(titleId: String): Set<String> = locked {
+    fun undoable(titleId: String): Set<String> = standing(titleId).undoable
+
+    /** [undoable], and the entries kept that have no undo to offer though nothing says the game changed since ([stays]). */
+    class Standing(val undoable: Set<String> = emptySet(), val stays: Set<String> = emptySet())
+
+    fun standing(titleId: String): Standing = locked {
         val title = name(titleId)
         val help = onThisPhone(load(title).help)
-        if (help.readOnly || help.entries.isEmpty()) return@locked emptySet()
-        val now = values.read(title, help.entries.flatMap { it.change.keys }.toSet())
-        help.entries.filter { ours(help, it, now).isNotEmpty() }.map { it.id }.toSet()
+        if (help.readOnly || help.entries.isEmpty()) return@locked Standing()
+        val kept = help.entries.filter { it.state == State.KEPT }
+        // Unreadable settings offer no undo; the history is still there to see.
+        val now = attempt { values.read(title, help.entries.flatMap { it.change.keys }.toSet()) }
+            ?: return@locked Standing(stays = kept.map { it.id }.toSet())
+        val undoable = help.entries.filter { ours(help, it, now).isNotEmpty() }.map { it.id }.toSet()
+        val stays = kept.filter { e -> e.id !in undoable && changing(e).any { (key, c) ->
+            lost(key, c) && now[key] == null && help.entries.last { key in changing(it) }.id == e.id
+        } }
+        Standing(undoable, stays.map { it.id }.toSet())
     }
 
     /**
@@ -136,17 +164,20 @@ class GameHelpStore(
      */
     fun undo(titleId: String, entryId: String): HelpEntry? = locked {
         val title = name(titleId)
+        val asked = load(title).help.entries.any { it.id == entryId && it.state == State.UNDOING }
         val loaded = settle(title)
         val help = loaded.help
         val entry = help.entries.firstOrNull { it.id == entryId }
         if (help.readOnly || entry == null) return@locked null
+        // Asked for before, and finished only now.
+        if (asked && entry.state == State.UNDONE) return@locked entry
         if (entry.state == State.UNDOING) return@locked entry
         if (ours(help, entry, values.read(title, entry.change.keys)).isEmpty()) return@locked null
-        val asked = entry.copy(state = State.UNDOING, updatedAt = clock())
-        val intent = replace(help, entry, asked)
+        val undoing = entry.copy(state = State.UNDOING, updatedAt = clock())
+        val intent = replace(help, entry, undoing)
         save(title, intent, loaded.damaged)
-        val done = attempt { finishUndo(title, asked) } ?: return@locked asked
-        attempt { save(title, replace(intent, asked, done)) }
+        val done = attempt { finishUndo(title, intent, undoing) } ?: return@locked undoing
+        attempt { save(title, replace(intent, undoing, done)) }
         done
     }
 
@@ -178,41 +209,57 @@ class GameHelpStore(
 
     private fun holds(entry: HelpEntry, now: Map<String, String?>): Boolean = changing(entry).any { (key, c) -> sameValue(now[key], c.wrote) }
 
-    /** What an undo of [entry] would put back; what a test in progress holds is that test's to undo. */
-    private fun ours(help: GameHelp, entry: HelpEntry, now: Map<String, String?>): Set<String> = changing(entry)
-        .filter { (key, c) -> sameValue(now[key], c.wrote) && help.entries.none { !it.state.final && it.id != entry.id && key in it.change } }.keys
+    /**
+     * The settings an undo of [entry] puts back; everything that undoes or offers to asks here. A
+     * value in the game belongs to the newest entry that wrote it, whose "before" is the last thing
+     * the player had there; what a test in progress holds is that test's to undo. A driver taken
+     * out and since deleted is not there to go back to: the global value it left is where it stays.
+     */
+    private fun ours(help: GameHelp, entry: HelpEntry, now: Map<String, String?>): Set<String> = changing(entry).filter { (key, c) ->
+        sameValue(now[key], c.wrote) && !lost(key, c) &&
+            help.entries.none { !it.state.final && it.id != entry.id && key in it.change } &&
+            help.entries.last { e -> changing(e)[key]?.let { sameValue(now[key], it.wrote) } == true }.id == entry.id
+    }.keys
 
-    private fun finishUndo(title: String, entry: HelpEntry): HelpEntry {
-        val gone = entry.change.filter { (key, c) -> c.before != null && !values.usable(key, c.before) }.keys
-        val left = values.revertIfOurs(title, entry.change.mapValues { (key, c) -> if (key in gone) c.copy(before = null) else c })
-        return entry.copy(state = State.UNDONE, kept = left.sorted(), toGlobal = (gone - left).sorted(), updatedAt = clock())
+    /** Taken out of the game ([Change.wrote] null), and no longer on the phone to be put back. */
+    private fun lost(key: String, c: Change): Boolean = c.wrote == null && c.before != null && !values.usable(key, c.before)
+
+    private fun finishUndo(title: String, help: GameHelp, entry: HelpEntry): HelpEntry {
+        val now = values.read(title, entry.change.keys)
+        val ours = ours(help, entry, now)
+        val gone = ours.filter { key -> entry.change[key]?.before?.let { !values.usable(key, it) } == true }.toSet()
+        val left = values.revertIfOurs(title, ours.associateWith { key -> entry.change.getValue(key).let { if (key in gone) it.copy(before = null) else it } }) +
+            entry.change.filter { (key, c) -> key !in ours && !sameValue(now[key], c.before) && !(lost(key, c) && now[key] == null) }.keys
+        val global = gone + changing(entry).filter { (key, c) -> lost(key, c) && now[key] == null }.keys
+        return entry.copy(state = State.UNDONE, kept = left.sorted(), toGlobal = (global - left).sorted(), updatedAt = clock())
     }
 
     /** [load], with every entry brought up to date and written back if any changed. Unreadable settings settle nothing. */
     private fun settle(title: String): Loaded {
         val loaded = load(title)
         if (loaded.help.readOnly) return loaded
-        val back = rollback(title)
+        // One already written down says nothing of what came later. Told by being the same: the clock may have gone back.
+        val back = rollback(title)?.takeIf { it.atMs != loaded.help.guardAt }
         var help = loaded.help
         for (entry in loaded.help.entries) {
             // A kept change is only looked at for a rollback not written down yet.
-            if (entry.state.final && (entry.state != State.KEPT || back == null || back.atMs <= help.guardAt)) continue
-            attempt { help = replace(help, entry, settled(title, entry, back)) }
+            if (entry.state.final && (entry.state != State.KEPT || back == null)) continue
+            attempt { help = replace(help, entry, settled(title, help, entry, back)) }
         }
-        if (back != null && back.atMs > help.guardAt) attempt { help = recorded(title, loaded.help, help, back) }
+        if (back != null) attempt { help = recorded(title, loaded.help, help, back) }
         help = onThisPhone(help)
         if (help == loaded.help) return loaded
         save(title, help, loaded.damaged)
         return Loaded(help)
     }
 
-    private fun settled(title: String, entry: HelpEntry, back: ProfileBootGuard.Rollback?): HelpEntry? {
-        if (entry.state == State.UNDOING) return finishUndo(title, entry)
+    private fun settled(title: String, help: GameHelp, entry: HelpEntry, back: ProfileBootGuard.Rollback?): HelpEntry? {
+        if (entry.state == State.UNDOING) return finishUndo(title, help, entry)
         val now = values.read(title, entry.change.keys)
         if (entry.state == State.APPLYING) {
             // Replaced whole or not at all: none of it there means it was not written.
             if (!holds(entry, now)) return null
-            return settled(title, entry.copy(state = applied(entry), updatedAt = clock()), back)
+            return settled(title, help, entry.copy(state = applied(entry), updatedAt = clock()), back)
         }
         val gone = entry.change.filter { (key, c) -> !sameValue(now[key], c.wrote) }
         if (gone.isEmpty()) return entry
@@ -252,7 +299,8 @@ class GameHelpStore(
     /** [help] with [entry] become [after] (null: gone), and what that teaches, in the same write. */
     private fun replace(help: GameHelp, entry: HelpEntry, after: HelpEntry?): GameHelp = help.copy(
         entries = help.entries.mapNotNull { if (it.id == entry.id) after else it },
-        tried = help.tried + listOfNotNull(after?.let { lesson(entry, it) }))
+        tried = (if (after != null && undoneLater(entry, after)) help.tried.map { if (isAbout(it, after)) it.copy(undone = true) else it } else help.tried) +
+            listOfNotNull(after?.let { lesson(entry, it) }))
 
     /**
      * What [was] leaves in the memory of what was tried on becoming [now]: once per change, when
@@ -260,18 +308,30 @@ class GameHelpStore(
      * of the session that suggested it: a test may change the driver itself.
      */
     private fun lesson(was: HelpEntry, now: HelpEntry): Tried? {
-        val told = was.state == State.UNDOING || was.state == State.UNDONE || was.state == State.CLOSED ||
-            was.state == State.KEPT && was.verdict in DID_NOT_SERVE
         val tells = when (now.state) {
             State.UNDOING, State.CLOSED -> was.state != now.state && Why.DEVICE !in now.why
             State.KEPT -> was.state != now.state && now.verdict in DID_NOT_SERVE
             else -> false
         }
-        if (told || !tells) return null
+        if (told(was) || !tells) return null
         val from = now.base.firstOrNull()
-        return Tried(now.rule, SessionAdvice.wrote(now.change.mapValues { it.value.wrote }), now.verdict ?: Verdict.INCONCLUSIVE,
-            from?.driverKey, from?.build.orEmpty(), from?.gameHash, clock())
+        return Tried(now.rule, wrote(now), now.verdict ?: Verdict.INCONCLUSIVE,
+            from?.driverKey, from?.build.orEmpty(), from?.gameHash, clock(), undone = now.state == State.UNDOING)
     }
+
+    private fun told(entry: HelpEntry): Boolean = entry.state == State.UNDOING || entry.state == State.UNDONE ||
+        entry.state == State.CLOSED || entry.state == State.KEPT && entry.verdict in DID_NOT_SERVE
+
+    /** Undone by the player after it was already told of. What the guard took out was no suggestion. */
+    private fun undoneLater(was: HelpEntry, now: HelpEntry): Boolean =
+        now.state == State.UNDOING && was.state != State.UNDOING && told(was) && now.source != Source.GUARD
+
+    private fun isAbout(tried: Tried, entry: HelpEntry): Boolean = entry.base.firstOrNull().let { from ->
+        tried.rule == entry.rule && tried.wrote == wrote(entry) && tried.driverKey == from?.driverKey &&
+            tried.build == from?.build.orEmpty() && tried.gameHash == from?.gameHash
+    }
+
+    private fun wrote(entry: HelpEntry): String = SessionAdvice.wrote(entry.change.mapValues { it.value.wrote })
 
     /** Android's own backup brings the notebook to another phone, where no test goes on and nothing was tried yet. */
     private fun onThisPhone(help: GameHelp): GameHelp {
@@ -400,6 +460,8 @@ class GameHelpStore(
         const val DIRECTORY = "session-help"
         private const val JSON = ".json"
         private const val BAD = ".bad"
+        /** A state that is not [State.final], as [save] writes it. */
+        private val UNFINISHED = Regex("\"state\"\\s*:\\s*\"(" + State.entries.filter { !it.final }.joinToString("|") { it.name } + ")\"")
         private const val MAX_BYTES = 64 * 1024
         private const val MAX_FINISHED = 24
         private const val MAX_TRIED = 32

@@ -24,6 +24,8 @@ data class SessionStrip(
     val batteryDeciC: List<Int> = emptyList(),
     /** Thermal status of the phone (PowerManager.THERMAL_STATUS_*), the worst of the slice; -1 = not read. */
     val thermal: List<Int> = emptyList(),
+    /** The ones of [slow] that pipeline creation was behind, second by second; -1 = not measured. */
+    val slowCompiling: List<Int> = emptyList(),
 ) {
     /**
      * This strip as a reader can use it: a list its writer did not carry becomes "not measured".
@@ -32,10 +34,11 @@ data class SessionStrip(
     fun checked(): SessionStrip? {
         val slices = fps.size
         if (slices == 0 || bucketSeconds <= 0) return null
-        val lists = listOf(low, slow, compileMs, concealed, batteryDeciC, thermal)
+        val lists = listOf(low, slow, compileMs, concealed, batteryDeciC, thermal, slowCompiling)
             .map { if (it.isEmpty()) List(slices) { -1 } else it }
         if (lists.any { it.size != slices }) return null
-        return copy(low = lists[0], slow = lists[1], compileMs = lists[2], concealed = lists[3], batteryDeciC = lists[4], thermal = lists[5])
+        return copy(low = lists[0], slow = lists[1], compileMs = lists[2], concealed = lists[3], batteryDeciC = lists[4], thermal = lists[5],
+            slowCompiling = lists[6])
     }
 
     companion object {
@@ -53,6 +56,8 @@ data class StripSecond(
     val concealed: Int? = null,
     val batteryDeciC: Int? = null,
     val thermal: Int? = null,
+    /** The ones of [slow] that pipeline creation was behind. */
+    val slowCompiling: Int? = null,
 )
 
 /**
@@ -71,6 +76,7 @@ class SessionStripRecorder(private val maxBuckets: Int = 240) {
     private val concealed = IntArray(maxBuckets) { -1 }
     private val battery = IntArray(maxBuckets) { -1 }
     private val thermal = IntArray(maxBuckets) { -1 }
+    private val slowCompiling = IntArray(maxBuckets) { -1 }
 
     fun second(s: StripSecond) {
         if (seconds == maxBuckets * bucketSeconds) join()
@@ -82,6 +88,7 @@ class SessionStripRecorder(private val maxBuckets: Int = 240) {
         concealed[slice] = sum(concealed[slice], s.concealed ?: -1)
         battery[slice] = maxOf(battery[slice], s.batteryDeciC ?: -1)
         thermal[slice] = maxOf(thermal[slice], s.thermal ?: -1)
+        slowCompiling[slice] = sum(slowCompiling[slice], s.slowCompiling ?: -1)
     }
 
     /** The last slice may still be short. */
@@ -98,11 +105,11 @@ class SessionStripRecorder(private val maxBuckets: Int = 240) {
         }
         return SessionStrip(bucketSeconds = bucketSeconds, fps = median, low = low, slow = slow.take(slices),
             compileMs = compileMs.take(slices), concealed = concealed.take(slices), batteryDeciC = battery.take(slices),
-            thermal = thermal.take(slices))
+            thermal = thermal.take(slices), slowCompiling = slowCompiling.take(slices))
     }
 
     private fun join() {
-        for (list in listOf(slow, compileMs, concealed)) join(list, ::sum)
+        for (list in listOf(slow, compileMs, concealed, slowCompiling)) join(list, ::sum)
         for (list in listOf(battery, thermal)) join(list, ::maxOf)
         bucketSeconds *= 2
     }

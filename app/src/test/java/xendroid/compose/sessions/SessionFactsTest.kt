@@ -70,11 +70,42 @@ class SessionFactsTest {
         assertEquals(30, facts.naturalRate)
         assertEquals(30, facts.target)
         assertTrue(facts.steadyNear30)
-        // A tenth of the time in menus at 60: not a 30 game by the 95% rule, but steady near 30 all the same.
+        // A tenth of the time in menus at 60: the pace is that of the rest, and the 60 is not quoted.
         val menus = SessionFacts(run(perf = perf(30 to 900, 60 to 100)))
-        assertEquals(60, menus.naturalRate)
+        assertEquals(30, menus.naturalRate)
         assertTrue(menus.steadyNear30)
-        assertEquals(60, menus.sustainedFps)
+        assertEquals(30, menus.sustainedFps)
+        assertEquals(30, SessionFacts(run(perf = perf(27 to 700, 60 to 300))).sustainedFps ?: 30)
+        // Slow for a third of the time is a 60 game all the same.
+        assertEquals(60, SessionFacts(run(perf = perf(30 to 300, 45 to 600))).naturalRate)
+    }
+
+    @Test fun whatItDidAt1xSaysThePaceOfAGameSlowAt2x() {
+        fun at(id: String, fps: Int, seconds: Int, settings: List<String>) = run(id, perf = perf(fps to seconds), startedAt = 1, settings = settings)
+        val slow = run(perf = perf(26 to 1800), settings = scale2x)
+        val before = List(3) { at("s$it", 26, 1800, scale2x) }
+        assertEquals(30, SessionFacts.of(slow, before).naturalRate)
+        assertEquals(60, SessionFacts.of(slow, before + at("one", 58, 900, emptyList())).naturalRate)
+        assertEquals("nor are some minutes, mostly of menus", 30,
+            SessionFacts.of(slow, listOf(run("one", perf = perf(60 to 250, 30 to 150), startedAt = 1))).naturalRate)
+        assertEquals("a minute at 1x is a menu", 30, SessionFacts.of(slow, before + at("one", 58, 70, emptyList())).naturalRate)
+        assertEquals(30, SessionFacts.of(slow, before + at("one", 30, 900, emptyList())).naturalRate)
+    }
+
+    @Test fun aSessionBeforeWithNoKnownLimitSaysNothingOfThePace() {
+        val slow = run(perf = perf(28 to 600))
+        fun before(settings: List<String>?) = List(3) { run("b$it", perf = perf(30 to 3600, limits = emptyList()), startedAt = 1L + it, settings = settings) }
+        val fast = run("fast", perf = perf(58 to 900), startedAt = 9)
+        assertEquals("held at 30, by what it booted with", 60, SessionFacts.of(slow, before(listOf("GPU|framerate_limit = 30 (default 60)")) + fast).naturalRate)
+        assertEquals("not known", 60, SessionFacts.of(slow, before(null) + fast).naturalRate)
+        assertEquals(30, SessionFacts.of(slow, before(emptyList()) + fast).naturalRate)
+    }
+
+    @Test fun aFilmsPaceIsAPlateau() {
+        for (fps in listOf(24, 25, 30)) assertTrue("$fps", SessionFacts(run(perf = perf(60 to 800, fps - 1 to 200, fps to 700, fps + 1 to 200))).onAPlateau)
+        assertTrue("23.976", SessionFacts(run(perf = perf(60 to 400, 23 to 100, 24 to 900))).onAPlateau)
+        for (fps in listOf(20, 21, 27, 40, 46)) assertFalse("$fps", SessionFacts(run(perf = perf(fps - 1 to 300, fps to 400, fps + 1 to 300))).onAPlateau)
+        assertFalse("around 26 is no pace", SessionFacts(run(perf = perf(*(22..30).map { it to 100 }.toTypedArray()))).onAPlateau)
     }
 
     @Test fun earlierSessionsShowWhatTheGameCanDo() {
@@ -161,6 +192,9 @@ class SessionFactsTest {
             "HID|show_touch_overlay = false (default true)", "GPU|framerate_limit = 30 (default 60)"))
         assertNotEquals(base, key("Vulkan|turnip_debug = \"nolrz\" (default \"sysmem\")"))
         assertNotEquals(base, key())
+        // Every setting a suggestion may write is compared by itself, never in this key.
+        assertEquals(base, key("Vulkan|turnip_debug = \"\" (default \"sysmem\")", "GPU|async_shader_compilation = false (default true)"))
+        assertEquals("false", SessionFacts(run(settings = listOf("GPU|async_shader_compilation = false (default true)"))).digest().tested[SessionAdvice.ASYNC_SHADERS])
         assertNull(key("A|b = 1 (default 0)", "(more settings changed, not listed)"))
         assertTrue(SessionFacts.neverMeasured("HID|left_stick_deadzone_percentage") && SessionFacts.neverMeasured("APU|volume"))
         assertFalse(SessionFacts.neverMeasured("APU|apu_aaudio_buffer_bursts"))

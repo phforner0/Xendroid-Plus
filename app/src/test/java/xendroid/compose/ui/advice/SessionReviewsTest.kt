@@ -11,7 +11,11 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import xendroid.compose.R
 import xendroid.compose.compatibility.AppliedProfile
+import xendroid.compose.compatibility.LoadedProfile
 import xendroid.compose.compatibility.ProfileSource
+import xendroid.compose.compatibility.SettingsProfile
+import xendroid.compose.compatibility.SettingsProfileStore
+import xendroid.compose.compatibility.SettingsProfiles
 import xendroid.compose.driver.DriverIdentity
 import xendroid.compose.settings.FileGameValues
 import xendroid.compose.settings.ProfileBootGuard
@@ -65,13 +69,16 @@ class SessionReviewsTest {
     /** The real rules over the real notebook; the game's values are a file. */
     private inner class Phone(var history: List<SessionRun>, var fixed: List<Finding>? = null) : ReviewSources {
         var looks = 0
+        var record: ProfileBootGuard.GameGuardRecord? = null
+        var profile: () -> AppliedProfile? = { null }
+        override val build = "v"
         var onRuns: () -> Unit = {}
         override fun runs(): List<SessionRun> { looks++; onRuns(); return history }
         override fun facts(run: SessionRun, runs: List<SessionRun>) = SessionFacts(run)
         override suspend fun game(titleId: String?, path: String) = titleId to "Halo 3"
         override fun shelf(titleId: String): HelpShelf = notebooks().let { HelpShelf(it.reconcile(titleId), it.undoable(titleId)) }
-        override fun advise(facts: SessionFacts, titleId: String, asBefore: Map<String, String?>): List<Finding> =
-            fixed ?: SessionAdvice.of(facts, gameOf(settings.all(titleId), { null }, null, notebooks().help(titleId).tried, null, asBefore))
+        override fun advise(facts: SessionFacts, titleId: String, asBefore: Map<String, String?>, inForce: List<HelpEntry>): List<Finding> =
+            fixed ?: SessionAdvice.of(facts, gameOf(settings.all(titleId), { null }, record, notebooks().help(titleId).tried, profile(), asBefore, inForce))
         override fun current(titleId: String, keys: Set<String>): Map<String, String?> = settings.read(titleId, keys)
     }
 
@@ -103,6 +110,24 @@ class SessionReviewsTest {
         val memory = Memory()
         markSeen(memory, look(Phone(listOf(run()), listOf(crashed)), memory)!!, now = 5_000)
         assertTrue(memory.shownAt.isEmpty())
+    }
+
+    /** O5: an explanation beside a crash is no suggestion: a real one later the same day still shows. */
+    @Test fun anExplanationDoesNotSpendTheDaysPerformanceSheet() {
+        val memory = Memory()
+        markSeen(memory, look(Phone(listOf(run()), listOf(crashed, explains)), memory)!!, now = 5_000)
+        assertTrue(memory.shownAt.isEmpty())
+    }
+
+    /** D4: after an update nothing from the version before comes up by itself. */
+    @Test fun aSessionFromAnotherVersionStaysForTheGamesPage() {
+        val old = run().copy(buildVersion = "0.5.6")
+        val phone = Phone(listOf(old), listOf(crashed))
+        val memory = Memory()
+        assertNull(look(phone, memory))
+        assertEquals("r1", memory.reviewed)
+        assertEquals(listOf(crashed), reviewFor(phone, old, phone.history, title, "Halo 3").advice)
+        assertNotNull("one already up comes back", look(phone, Memory(), keep = "r1"))
     }
 
     @Test fun decidingNotToShowMarksItAtOnce() {
@@ -198,7 +223,72 @@ class SessionReviewsTest {
 
         assertEquals(State.UNDONE, notebook(again).undo(done.entry.id)!!.state)
         assertEquals(driver, settings.all(title)[SessionAdvice.DRIVER])
-        assertTrue(look(phone, memory, keep = "r1")!!.applied.isEmpty())
+        assertTrue(reviewFor(phone, run(), phone.history, title, "Halo 3").applied.isEmpty())
+    }
+
+    /** D6: it did not open, and the guard would go back; with another driver chosen it will not. */
+    @Test fun whatTheGuardWillDoIsToldFromTheSettingsAsTheyAreNow() {
+        val failed = mapOf(SessionAdvice.DRIVER to driver, SessionAdvice.FPS_LIMIT to "45")
+        settings.set(title, failed)
+        val phone = Phone(listOf(run().copy(opened = false)))
+        phone.record = ProfileBootGuard(java.io.File(folder.root, "guard.json")).run {
+            markBootPending(title, mapOf(SessionAdvice.FPS_LIMIT to "60")); markBootHealthy()
+            markBootPending(title, failed)
+            recordFor(title)
+        }
+        val shown = look(phone, Memory())!!
+        fun SessionReview.says() = advice.flatMap { it.evidence }.map { it.text }
+        assertTrue("${shown.says()}", "adv_r_guard" in shown.says())
+        val book = StoredNotebook(::notebooks, title, shown.facts) { reviewAgain(phone, shown) }
+        val change = shown.advice.first { it.rule == SessionAdvice.Rule.SYSTEM_DRIVER }
+        val done = book.apply(change) as Applied.Done
+
+        val open = refreshed(shown, book.again()!!, setOf(change.rule))
+        assertFalse("${open.says()}", "adv_r_guard" in open.says())
+        assertTrue("the one applied keeps its place and its Undo", change in open.advice)
+        assertEquals(driver, open.before[SessionAdvice.DRIVER])
+        assertEquals(mapOf(change.rule to done.entry.id), book.again()!!.applied)
+        for (again in listOf(look(phone, Memory(), keep = "r1")!!, reviewFor(phone, run().copy(opened = false), phone.history, title, "Halo 3"))) {
+            assertFalse("adv_r_guard" in again.says())
+        }
+        // Undone: the guard will act again, and it says so.
+        book.undo(done.entry.id)
+        assertTrue("adv_r_guard" in reviewAgain(phone, shown).says())
+    }
+
+    @Test fun askingAgainChangesOnlyWhatWasNotTouched() {
+        val limit = Finding(SessionAdvice.Rule.STEADY_30, Certainty.POSSIBLE, listOf(Evidence("adv_r_steady")), values = mapOf(SessionAdvice.FPS_LIMIT to "30"))
+        val again = Finding(SessionAdvice.Rule.RESET_GAME, Certainty.POSSIBLE, listOf(Evidence("adv_r_reset_game")), values = mapOf(SessionAdvice.AUDIO_BURSTS to null))
+        fun review(vararg advice: Finding, before: Map<String, String?> = emptyMap()) = SessionReview(run(), title, "Halo 3", advice.toList(), before = before)
+        val shown = review(buffer, limit, explains, before = mapOf(SessionAdvice.AUDIO_BURSTS to "4"))
+        val now = refreshed(shown, review(limit.copy(certainty = Certainty.LIKELY), again, crashed, before = mapOf(SessionAdvice.AUDIO_BURSTS to "6")), setOf(buffer.rule))
+        assertEquals("gone, changed, none new", listOf(buffer, limit.copy(certainty = Certainty.LIKELY)), now.advice)
+        assertEquals("from what it was", "4", now.before[SessionAdvice.AUDIO_BURSTS])
+        val reset = review(buffer, Finding(again.rule, Certainty.POSSIBLE, listOf(Evidence("adv_r_guard"))))
+        assertEquals("never two about the same setting", listOf(buffer), refreshed(reset, review(again), setOf(buffer.rule)).advice)
+    }
+
+    /** D9: undone by self-help, the recommended profile is not on; undoing that has it on again. */
+    @Test fun theProfileSelfHelpUndidIsNotOnUntilThatIsUndone() {
+        val limit = SessionAdvice.FPS_LIMIT
+        val profiles = SettingsProfileStore({ null }, java.io.File(folder.root, "none"), java.io.File(folder.root, "records"))
+        val loaded = LoadedProfile(SettingsProfile(id = "p", name = "P", reason = "r", titleIds = listOf(title), settings = mapOf(limit to "30")), ProfileSource.LOCAL, "f")
+        profiles.recordApplied(title, loaded, SettingsProfiles.Plan(emptyList(), mapOf(limit to null), mapOf(limit to "30")))
+        settings.set(title, mapOf(limit to "30"))
+        fun on() = profiles.inEffect(title, settings.all(title))?.profileId
+        assertEquals("p", on())
+
+        val phone = Phone(listOf(run(reason = "initialization failure").copy(opened = false, driver = null)))
+        phone.profile = { profiles.applied(title) }
+        val review = look(phone, Memory())!!
+        assertEquals(listOf("adv_r_reset_profile"), review.advice.single().evidence.map { it.text })
+        val done = notebook(review).apply(review.advice.single()) as Applied.Done
+        assertTrue(settings.all(title).isEmpty())
+        assertNull(on())
+        notebook(review).undo(done.entry.id)
+        assertEquals("p", on())
+        settings.set(title, mapOf(limit to "45"))
+        assertNull("the player's own value is not the profile's", on())
     }
 
     @Test fun anAppliedSuggestionTheRulesNoLongerSayKeepsItsUndo() {
@@ -210,6 +300,32 @@ class SessionReviewsTest {
         val again = reviewFor(phone, run(), phone.history, title, "Halo 3")
         assertEquals(mapOf(SessionAdvice.Rule.AUDIO_BUFFER to done.entry.id), again.applied)
         assertEquals(mapOf<String, String?>(SessionAdvice.AUDIO_BURSTS to "6"), again.advice.single().values)
+    }
+
+    /** Undone and applied again: the same suggestion, with its proof, as after the first time. */
+    @Test fun applyingAgainWhatWasUndoneSaysTheSame() {
+        settings.set(title, mapOf(SessionAdvice.DRIVER to driver))
+        val phone = Phone(listOf(run()))
+        fun shown() = reviewFor(phone, run(), phone.history, title, "Halo 3")
+        val change = shown().advice.single { it.values.isNotEmpty() }
+        val first = notebook(shown()).apply(change) as Applied.Done
+        val once = shown().advice
+        assertTrue(once.single { it.rule == change.rule }.evidence.isNotEmpty())
+        notebook(shown()).undo(first.entry.id)
+        assertTrue("not offered by itself again", shown().advice.none { it.rule == change.rule })
+        val second = notebook(shown()).apply(change) as Applied.Done
+        assertEquals(once, shown().advice)
+        assertEquals(mapOf(change.rule to second.entry.id), shown().applied)
+    }
+
+    @Test fun whatTheRulesNoLongerSayComesAfterTheErrors() {
+        settings.set(title, mapOf(SessionAdvice.AUDIO_BURSTS to "4"))
+        val phone = Phone(listOf(run()), listOf(buffer))
+        notebook(look(phone, Memory())!!).apply(buffer) as Applied.Done
+        phone.fixed = listOf(crashed)
+        val advice = reviewFor(phone, run(), phone.history, title, "Halo 3").advice
+        assertEquals(listOf(crashed.rule, buffer.rule), advice.map { it.rule })
+        assertTrue(advice.last().evidence.isEmpty())
     }
 
     @Test fun aSuggestionWithNothingToWriteAppliesNothing() {

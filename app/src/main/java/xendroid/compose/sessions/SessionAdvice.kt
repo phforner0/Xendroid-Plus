@@ -71,8 +71,7 @@ object SessionAdvice {
     /** Waited this long before giving up: it was not opening. */
     private const val GAVE_UP_MS = 30_000L
 
-    /** Seconds played before the numbers say something of the game: its start is loading and menus. */
-    private const val MIN_SECONDS = 300
+    private const val MIN_SECONDS = SessionFacts.MIN_SECONDS
     /** Slow: under this much of the pace there was to reach, or of what the game did just before. */
     private const val SLOW = 0.8
     private const val SLOWED = 0.85
@@ -83,6 +82,10 @@ object SessionAdvice {
     /** Compared around the heat: up to five minutes on each side, two at least. */
     private const val HEAT_SECONDS = 300
     private const val HEAT_MIN_SECONDS = 120
+    /** A battery this much cooler has not cooled down yet. */
+    private const val STILL_HOT_C = 1f
+    /** Seconds at 60 before the heat that are more than a 30 FPS game's menus. */
+    private const val PLAYED_COOL_SECONDS = 600
     private const val MAX_AUDIO_BURSTS = 8
     private const val MIN_HITCHES = 20L
     /** Threads creating pipelines the settings screens start with. */
@@ -101,21 +104,26 @@ object SessionAdvice {
         (run.state == RunState.FAILED || run.state == RunState.ENDED && run.endReason == CANCELLED &&
             (run.endedAt ?: run.lastSeenAt) - run.startedAt >= GAVE_UP_MS)
 
+    /** Errors first; then what would change something, before what only explains; then the surest. */
+    private val ORDER = compareBy<Finding>({ !it.rule.error }, { !it.rule.error && it.values.isEmpty() }, { it.certainty })
+
     /**
-     * What the session suggests: errors first, then the surest; the first is the main one. At
+     * What the session suggests, in [ORDER]; the first is the main one. At
      * most [max], never two that write the same setting, and none that was tried and did not
      * serve or that the game already has.
      */
     fun of(facts: SessionFacts, game: Game = Game(), max: Int = 3): List<Finding> {
-        val heat = heat(facts)?.takeIf { offered(it, facts, game) }
+        val hot = heat(facts)
+        val heat = hot?.takeIf { offered(it, facts, game) }
         val scale = scale(facts, heat).takeIf { it != null && offered(it, facts, game) }
         val reset = notOpened(facts, game)?.takeIf { offered(it, facts, game) }
         val found = listOfNotNull(
             driver(facts), reset, closedFromOutside(facts, game),
             // "No setting fixes that" next to a test of the settings would contradict it.
             if (reset == null) crash(facts) else null,
-            heat, scale, if (scale == null) steady30(facts) else null, pipelines(facts, game), audio(facts),
-        ).filter { offered(it, facts, game) }.sortedWith(compareBy({ !it.rule.error }, { it.certainty }))
+            // The pace was lost to the heat: the same limit is not tried again under another name.
+            heat, scale, if (scale == null && hot == null) steady30(facts) else null, pipelines(facts, game), audio(facts),
+        ).filter { offered(it, facts, game) }.sortedWith(ORDER)
         val written = mutableSetOf<String>()
         return found.filter { f -> f.values.keys.none { it in written }.also { free -> if (free) written += f.values.keys } }.take(max)
     }
@@ -136,14 +144,15 @@ object SessionAdvice {
         val lost = gpuLost(run.endReason)
         val origin = CrashOrigin.of(run)
         if (!lost && origin != CrashOrigin.DRIVER && origin != CrashOrigin.UNKNOWN) return null
-        // The memory allocator gave up: no other driver answers for that.
-        if (!lost && run.nativeBacktrace?.abortMessage?.startsWith("Scudo ERROR") == true) return null
+        // Memory ran out: no other driver answers for that. A broken heap may be the driver's.
+        if (!lost && CrashOrigin.outOfMemory(run)) return null
         // It falls on the phone's own driver too: changing it is no way out.
         if (facts.earlier.any { it.driverLoader == "system" && it.endState == RunState.FAILED &&
                 (gpuLost(it.endReason) || it.endReason.orEmpty().startsWith("native crash", ignoreCase = true)) }) return null
         val key = run.driver?.key
         val lostBefore = facts.earlier.take(4).any { key != null && it.driverKey == key && gpuLost(it.endReason) }
-        val clean = facts.earlier.take(3).filter { key != null && it.driverKey == key && it.endState == RunState.ENDED }.sumOf { it.playedMs }
+        val clean = facts.earlier.take(3).filter { key != null && it.driverKey == key &&
+            (it.endState == RunState.ENDED || it.endState == RunState.INTERRUPTED && it.inBackground) }.sumOf { it.playedMs }
         val certainty = when {
             lost -> if (lostBefore) Certainty.LIKELY else Certainty.POSSIBLE
             origin == CrashOrigin.DRIVER -> Certainty.LIKELY
@@ -153,7 +162,7 @@ object SessionAdvice {
         val proof = when {
             lost -> name?.let { Evidence("adv_r_driver_lost", listOf(it)) } ?: Evidence("adv_r_driver_lost_unnamed")
             origin == CrashOrigin.DRIVER -> name?.let { Evidence("adv_r_driver_crash", listOf(it)) } ?: Evidence("adv_r_driver_crash_unnamed")
-            else -> Evidence("adv_r_crash_unknown")
+            else -> Evidence(if (CrashOrigin.elsewhere(run)) "adv_r_crash_elsewhere" else "adv_r_crash_unknown")
         }
         return Finding(Rule.SYSTEM_DRIVER, certainty, listOf(proof),
             if (clean >= CLEAN_MS) Evidence("adv_a_driver_clean", listOf((clean / 60_000).toString())) else Evidence("adv_r_driver_slower"),
@@ -191,7 +200,7 @@ object SessionAdvice {
         OutsideKill.UNTOLD -> if (facts.inBackground == false) Finding(Rule.MEMORY, Certainty.UNKNOWN, listOf(Evidence("adv_r_killed"))) else null
         OutsideKill.MEMORY -> if (facts.inBackground == true) null else {
             val fact = Evidence("adv_r_memory")
-            val diedAt1x = facts.earlier.any { it.endReason == OutsideKill.MEMORY_REASON && !it.inBackground && at1x(it) }
+            val diedAt1x = facts.earlier.any { it.endReason == OutsideKill.MEMORY_REASON && !it.inBackground && SessionFacts.at1x(it.tested) }
             scaleOf(facts)?.takeIf { !diedAt1x }
                 ?.let { Finding(Rule.MEMORY, Certainty.POSSIBLE, listOf(fact, Evidence("adv_r_memory_scale", listOf(it.name))), values = SCALE_1X) }
                 ?.takeIf { offered(it, facts, game) }
@@ -231,12 +240,7 @@ object SessionAdvice {
         return Scale(x, y).takeIf { x > 1 || y > 1 }
     }
 
-    private fun at1x(d: SessionDigest) = d.tested[SCALE_X] == "1" && d.tested[SCALE_Y] == "1"
-
     private fun pixels(scale: Scale) = Evidence("adv_r_scale_pixels", listOf(SessionFacts.pixelShare(scale.x, scale.y).orEmpty()))
-
-    /** The least of [limits]; none (0) is the console's own 60. */
-    private fun lowest(limits: List<Int>): Int = limits.minOfOrNull { if (it <= 0) 60 else it } ?: 60
 
     /** The pace to hold the game to: a 30 FPS game with menus at 60 is one of 30. */
     private fun pace(facts: SessionFacts): Int = if (facts.steadyNear30) minOf(30, facts.target) else facts.target
@@ -245,10 +249,14 @@ object SessionAdvice {
         val p = measured(facts) ?: return null
         val scale = scaleOf(facts) ?: return null
         val median = p.fpsPercentile(0.5) ?: return null
-        if (facts.steadyNear30 || median >= facts.target * SLOW) return null
-        // Fine until the phone got hot: the heat comes first.
-        if (heat != null && slowdown(facts)?.let { it.before >= facts.target * SLOW } == true) return null
-        val at1x = facts.earlier.filter { at1x(it) && it.sampledSeconds >= MIN_SECONDS && lowest(it.fpsLimits) >= lowest(p.fpsLimits) }.mapNotNull { it.medianFps }
+        if (facts.onAPlateau || median >= facts.target * SLOW) return null
+        // Films pulled the median down: out of them the game was not slow, or was hardly played.
+        val strip = facts.strip?.checked()
+        if (strip != null && facts.target > 33 && (median(strip, outOfFilms(strip)) ?: 60) >= facts.target * SLOW) return null
+        // Fine until the phone said it was slowing down: the heat comes first. A hot battery alone says less.
+        if (heat != null && slowdown(facts)?.let { it.warned && it.before >= facts.target * SLOW } == true) return null
+        val at1x = facts.earlier.filter { SessionFacts.at1x(it.tested) && it.sampledSeconds >= MIN_SECONDS &&
+            (SessionFacts.lowestLimit(it) ?: 0) >= (facts.limit ?: 60) }.mapNotNull { it.medianFps }
         if (at1x.isNotEmpty() && at1x.max() - median < maxOf(3.0, median * 0.15)) return null
         val reached = facts.sustainedFps?.takeIf { it >= median + 3 }
         val proof = if (reached != null) Evidence("adv_r_scale", listOf(median.toString(), reached.toString(), scale.name))
@@ -302,7 +310,8 @@ object SessionAdvice {
         val pace = pace(facts)
         for (i in strip.fps.indices) {
             val count = strip.concealed[i].coerceAtLeast(0)
-            if (active >= RunPerformance.AUDIO_AFTER_SECONDS) {
+            // With no frame counted, nobody knows how fast the game was.
+            if (active >= RunPerformance.AUDIO_AFTER_SECONDS && strip.fps[i] >= 0 && strip.low[i] >= 0) {
                 all += count
                 if (strip.fps[i] >= pace * SLOW && strip.low[i] >= pace * 0.5) normal += count
             }
@@ -321,7 +330,36 @@ object SessionAdvice {
     /** The FPS (medians) [before] and [after] the phone got hot; [warned]: Android said it was slowing down. */
     private class Slowdown(val before: Int, val after: Int, val warned: Boolean)
 
-    /** Null when the game kept its pace, or when either side of the heat was not measured. */
+    /** The FPS of each slice; -1 also where it was locked to a film's pace: in a 60 FPS game, a film. */
+    private fun outOfFilms(strip: SessionStrip): List<Int> = strip.fps.mapIndexed { i, fps ->
+        if ((fps in 23..25 || fps in 29..31) && fps - strip.low[i] <= 2) -1 else fps
+    }
+
+    /** The median of [fps], slices of [strip]; null with too little measured. */
+    private fun median(strip: SessionStrip, fps: List<Int>): Int? = fps.filter { it >= 0 }.sorted()
+        .takeIf { it.size * strip.bucketSeconds >= HEAT_MIN_SECONDS }?.let { it[(it.size - 1) / 2] }
+
+    /** [pace] while the phone was cool, up to slice [at]: most of a session spent slow with the heat is not the game's own. */
+    private fun coolPace(facts: SessionFacts, strip: SessionStrip, at: Int): Int {
+        val cool = strip.fps.take(at).filter { it >= 0 }
+        val fast = cool.size * strip.bucketSeconds >= PLAYED_COOL_SECONDS && cool.count { it > 33 } * 2 > cool.size
+        return if (fast && !facts.steadyNear30) minOf(60, facts.limit ?: 60) else pace(facts)
+    }
+
+    /** For each slice, whether the phone was still as hot as when it [warned] (or its battery got hot). */
+    private fun stillHot(strip: SessionStrip, log: RunEventLog?, warned: Boolean): List<Boolean> {
+        // Not every slice has a reading: the last one stands.
+        fun carried(readings: List<Int>, from: Float): List<Boolean> {
+            var last = -1
+            return readings.map { if (it >= 0) last = it; last >= from }
+        }
+        if (!warned) return carried(strip.batteryDeciC, (HOT_BATTERY_C - STILL_HOT_C) * 10)
+        if (strip.thermal.any { it >= 0 }) return carried(strip.thermal, THERMAL_SEVERE.toFloat())
+        val said = log?.events.orEmpty().filter { it.kind == "thermal" }
+        return strip.fps.indices.map { i -> said.lastOrNull { it.atMs / 1000 / strip.bucketSeconds <= i }?.detail in AT_THE_LIMIT }
+    }
+
+    /** Null when the game kept its pace, or was back at it while still as hot, or when either side of the heat was not measured. */
     private fun slowdown(facts: SessionFacts): Slowdown? {
         val strip = facts.strip?.checked() ?: return null
         val log = facts.events
@@ -329,14 +367,32 @@ object SessionAdvice {
             ?: log?.events?.firstOrNull { it.kind == "thermal" && it.detail in AT_THE_LIMIT }?.let { (it.atMs / 1000 / strip.bucketSeconds).toInt() }
         // Without a warning, only where one would have been recorded.
         val listened = strip.thermal.any { it >= 0 } || log != null && log.dropped == 0
-        val at = warning ?: strip.batteryDeciC.indexOfFirst { it >= HOT_BATTERY_C * 10 }.takeIf { it >= 0 && listened } ?: return null
+        // The events may run past the strip (or carry a clock that went wrong).
+        val at = (warning ?: strip.batteryDeciC.indexOfFirst { it >= HOT_BATTERY_C * 10 }.takeIf { it >= 0 && listened } ?: return null)
+            .coerceIn(0, strip.fps.size)
         val slices = HEAT_SECONDS / strip.bucketSeconds
-        fun median(from: Int, to: Int): Int? = strip.fps.subList(from.coerceIn(0, strip.fps.size), to.coerceIn(0, strip.fps.size))
-            .filter { it >= 0 }.sorted().takeIf { it.size * strip.bucketSeconds >= HEAT_MIN_SECONDS }?.let { it[(it.size - 1) / 2] }
         // A 30 FPS game that left its menus at 60 as the phone got hot did not slow down.
-        val before = minOf(median(at - slices, at) ?: return null, pace(facts))
-        val after = median(at, at + slices) ?: return null
-        return Slowdown(before, after, warning != null).takeIf { after <= before * SLOWED }
+        val cool = median(strip, strip.fps.take(at).takeLast(slices)) ?: return null
+        val before = minOf(cool, coolPace(facts, strip, at))
+        // Only a game mostly above 33 until then has films at 24, 25 or 30; in a 30 FPS one, those are it running slow.
+        val fast = strip.fps.take(at).filter { it >= 0 }.let { all -> all.count { it > 33 } * 2 > all.size }
+        val played = if (fast) outOfFilms(strip) else strip.fps
+        val after = median(strip, played.drop(at).take(slices)) ?: return null
+        val slow = before * SLOWED
+        if (before <= 0 || after > slow) return null
+        // Slow, and then at its pace for at least half as long, with the phone no cooler: a scene, not the heat. A menu is shorter.
+        val hot = stillHot(strip, log, warning != null)
+        val then = (at until played.size).filter { hot[it] && played[it] >= 0 }.map(played::get)
+        val window = ((HEAT_MIN_SECONDS + strip.bucketSeconds - 1) / strip.bucketSeconds).coerceAtLeast(1)
+        val fell = then.windowed(window).indexOfFirst { w -> median(strip, w)?.let { it <= slow } == true }
+        if (fell >= 0) {
+            val rest = then.drop(fell).dropWhile { it > slow }
+            // Only what holds for a whole window, give or take a slice in four: short menus and a pace that comes and goes are no way back.
+            val back = (0..rest.size - window).filter { i -> (i until i + window).count { rest[it] <= slow } * 4 <= window }
+                .flatMapTo(HashSet()) { i -> i until i + window }.count { rest[it] > slow }
+            if (back > 0 && back * 2 >= rest.count { it <= slow }) return null
+        }
+        return Slowdown(before, after, warning != null)
     }
 
     private fun heat(facts: SessionFacts): Finding? {
@@ -366,8 +422,8 @@ object SessionAdvice {
 
     /**
      * Not what the game already has, nor what was tried on this driver, app and game version (the
-     * session's that gave the suggestion) and did not serve. Not known counts as the same. A test
-     * without an answer may be offered once more.
+     * session's that gave the suggestion) and did not serve or was undone by the player. Not known
+     * counts as the same. A test without an answer may be offered once more.
      */
     private fun offered(f: Finding, facts: SessionFacts, game: Game): Boolean {
         if (f.values.isEmpty()) return true
@@ -377,7 +433,7 @@ object SessionAdvice {
         val run = facts.run
         val before = game.tried.filter { it.rule == f.rule.id && it.wrote == wrote && same(it.build, run.buildVersion) &&
             same(it.driverKey, run.driver?.key) && same(it.gameHash, run.moduleHashes.firstOrNull()) }
-        return before.none { it.verdict != Verdict.INCONCLUSIVE } && before.size < 2
+        return before.none { it.undone || it.verdict != Verdict.INCONCLUSIVE } && before.size < 2
     }
 
     /** The name of [f]'s title string. */

@@ -1,6 +1,8 @@
 package xendroid.compose.settings
 
 import java.io.File
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.math.abs
 import xendroid.compose.sessions.Change
 import xendroid.compose.sessions.RunState
@@ -54,9 +56,37 @@ fun sameValue(a: String?, b: String?): Boolean {
     return abs(x - y) < 1e-6
 }
 
-/** [GameValues] over the game's TOML. Every write is [GameSettingsRepository.applyPlan]'s. Reads files. */
+/** The settings pages open in this process: their edits stay in memory until the page is left. */
+object OpenGameEditors {
+    interface Editor {
+        val titleId: String
+        /** Writes what was edited so far. Throws when it cannot. */
+        fun save()
+        /** Someone else wrote this game's settings. */
+        fun reread()
+    }
+
+    // Weak: a page that is gone is not kept for this.
+    private val open: MutableSet<Editor> = Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+    fun add(editor: Editor) { open += editor }
+    fun remove(editor: Editor) { open -= editor }
+
+    /** Off the main thread, like the rest: so what is read next is what the player sees. */
+    fun save(titleId: String) = of(titleId).forEach { it.save() }
+    fun reread(titleId: String) = of(titleId).forEach { it.reread() }
+
+    private fun of(titleId: String) = synchronized(open) { open.filter { it.titleId.equals(titleId, ignoreCase = true) } }
+}
+
+/**
+ * [GameValues] over the game's TOML. Every write is [GameSettingsRepository.applyPlan]'s. Reads
+ * files. An open settings page ([OpenGameEditors]) is saved before it looks and reads again after it wrote.
+ */
 class ConfigGameValues(private val store: ConfigStore) : GameValues {
-    override fun read(titleId: String, keys: Set<String>): Map<String, String?> = values(store.openGameConfig(titleId), keys)
+    override fun read(titleId: String, keys: Set<String>): Map<String, String?> {
+        OpenGameEditors.save(titleId)
+        return values(store.openGameConfig(titleId), keys)
+    }
 
     override fun inherited(keys: Set<String>): Map<String, String?> {
         val global = try {
@@ -68,7 +98,9 @@ class ConfigGameValues(private val store: ConfigStore) : GameValues {
     }
 
     override fun swap(titleId: String, expected: Map<String, String?>, writes: Map<String, String?>): Boolean = try {
+        OpenGameEditors.save(titleId)
         GameSettingsRepository(store, titleId).applyPlan(expected, writes)
+        OpenGameEditors.reread(titleId)
         true
     } catch (_: GameSettingsRepository.StalePlanException) {
         false

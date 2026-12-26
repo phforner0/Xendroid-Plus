@@ -61,6 +61,14 @@ class SettingsProfileStore(
         }
     }
 
+    /**
+     * The [applied] profile while the game ([own]: its own values) still holds something it wrote;
+     * with nothing left there is nothing to restore, and it is not on. The record itself stays, so
+     * undoing whatever took the values out (self-help, a reset) has the profile on again.
+     */
+    fun inEffect(titleId: String, own: Map<String, String>): AppliedProfile? =
+        applied(titleId)?.takeIf { SettingsProfiles.restorePlan(it, own, emptyMap()).writes.isNotEmpty() }
+
     /** Kept before the settings are written: if the write never lands, restoring finds no key
      *  holding the profile's value and changes nothing. */
     fun recordApplied(titleId: String, loaded: LoadedProfile, plan: SettingsProfiles.Plan): AppliedProfile {

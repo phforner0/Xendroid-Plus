@@ -42,7 +42,10 @@
     <string name="adv_undo_nothing">Nothing of ours is left to undo.</string>
 
     <!-- The rest of the sheet -->
-    <string name="adv_more">Other findings (%1$d)</string>
+    <plurals name="adv_more">
+        <item quantity="one">Other finding (%1$d)</item>
+        <item quantity="other">Other findings (%1$d)</item>
+    </plurals>
     <string name="adv_q_report">Prepare a report</string>
     <string name="adv_less_often">Show less often</string>
     <string name="adv_mute_here">Not for this game</string>
@@ -105,6 +108,7 @@
     <string name="adv_r_driver_lost">The GPU stopped responding while using %1$s.</string>
     <string name="adv_r_driver_lost_unnamed">The GPU stopped responding while using the installed driver.</string>
     <string name="adv_r_crash_unknown">It closed and the phone did not say where. Its own driver is a way to find out.</string>
+    <string name="adv_r_crash_elsewhere">It closed outside the emulator and the driver. The phone\'s own is a way to find out.</string>
     <string name="adv_r_reset_game">It did not open. Settings of its own: %1$s. They may not be the cause.</string>
     <string name="adv_r_reset_profile">It did not open, and a recommended profile is on. It may not be the cause.</string>
     <string name="adv_r_guard">The next start goes back to the last settings that worked.</string>

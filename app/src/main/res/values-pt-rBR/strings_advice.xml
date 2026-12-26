@@ -42,7 +42,11 @@
     <string name="adv_undo_nothing">Não há mais nada nosso para desfazer.</string>
 
     <!-- O resto da folha -->
-    <string name="adv_more">Outros achados (%1$d)</string>
+    <plurals name="adv_more">
+        <item quantity="one">Outro achado (%1$d)</item>
+        <item quantity="other">Outros achados (%1$d)</item>
+        <item quantity="many">Outros achados (%1$d)</item>
+    </plurals>
     <string name="adv_q_report">Preparar relatório</string>
     <string name="adv_less_often">Mostrar menos</string>
     <string name="adv_mute_here">Não sugerir para este jogo</string>
@@ -59,7 +63,7 @@
     <string name="adv_strip_sound">som atrasado</string>
     <string name="adv_strip_heat">telefone quente</string>
 
-    <!-- Títulos -->
+    <!-- A página do jogo: "Ajuda para este jogo" -->
     <string name="adv_h_title">Ajuda para este jogo</string>
     <string name="adv_h_none">Nada testado neste jogo ainda.</string>
     <string name="adv_h_now">Valendo agora</string>
@@ -82,6 +86,8 @@
     <string name="adv_h_unreadable">Não foi possível ler o histórico de ajuda deste jogo.</string>
     <string name="adv_h_muted">As sugestões estão desligadas para este jogo.</string>
     <string name="adv_h_unmute">Ligar</string>
+
+    <!-- Títulos -->
     <string name="adv_t_system_driver">Testar o driver do sistema</string>
     <string name="adv_t_reset_game">Testar sem os ajustes deste jogo</string>
     <string name="adv_t_reset_profile">Desfazer o perfil recomendado</string>
@@ -103,6 +109,7 @@
     <string name="adv_r_driver_lost">A GPU parou de responder com o %1$s.</string>
     <string name="adv_r_driver_lost_unnamed">A GPU parou de responder com o driver instalado.</string>
     <string name="adv_r_crash_unknown">Fechou, e o telefone não disse onde. Testar o driver do sistema ajuda a descobrir.</string>
+    <string name="adv_r_crash_elsewhere">Fechou fora do emulador e do driver. Testar o driver do sistema ajuda a descobrir.</string>
     <string name="adv_r_reset_game">Não abriu. Ajustes próprios deste jogo: %1$s. Eles podem não ser a causa.</string>
     <string name="adv_r_reset_profile">Não abriu, e há um perfil recomendado aplicado. Ele pode não ser a causa.</string>
     <string name="adv_r_guard">A próxima abertura volta aos últimos ajustes que funcionaram.</string>

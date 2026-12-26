@@ -2,6 +2,7 @@ package xendroid.compose.ui.advice
 
 import android.content.Context
 import android.text.format.DateUtils
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,7 +41,11 @@ import xendroid.compose.ui.design.XdCard
 import xendroid.compose.ui.design.XdEyebrow
 import xendroid.compose.ui.design.XdIcons
 import xendroid.compose.ui.design.XdSheet
+import xendroid.compose.ui.design.XdRadius
 import xendroid.compose.ui.design.XdText
+import xendroid.compose.ui.design.focusRing
+import xendroid.compose.ui.design.rememberLeaveTouchMode
+import xendroid.compose.ui.design.xdRound
 
 /** Bumped by every apply and undo, so a page under a sheet reads the notebook again. */
 internal object HelpChanges {
@@ -68,18 +73,23 @@ private class DeviceHelp(private val context: Context) : GameHelpSource {
     override fun unmute(titleId: String) = SessionAdvicePrefs.unmute(context, SessionAdvice.gameKey(titleId))
 }
 
+// Where the focus can land on the card, besides an entry's own button (its id).
+private const val REVIEW = "review"
+private const val SEE_ALL = "all"
+private const val TURN_ON = "on"
+
 private class CardState(val shelf: HelpShelf?, val muted: Boolean)
 
 /**
  * "Help for this game", on the game's page: what self-help has in the game, its history with
  * Undo, and what [run] (the session the page shows) suggests, folded. It never takes the focus
- * by itself.
+ * by itself. [newest]: the game's last session, after which the boot guard may have written here.
  */
 @Composable
-internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, source: GameHelpSource? = null) {
+internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, source: GameHelpSource? = null, newest: String? = null) {
     val context = LocalContext.current
     val from = source ?: remember(context) { DeviceHelp(context.applicationContext) }
-    val state by produceState<CardState?>(null, titleId, run?.runId, HelpChanges.count) {
+    val state by produceState<CardState?>(null, titleId, run?.runId, newest, HelpChanges.count) {
         value = withContext(Dispatchers.IO) {
             CardState(runCatching { from.shelf(titleId) }.getOrNull(), runCatching { from.muted(titleId) }.getOrDefault(false))
         }
@@ -87,7 +97,9 @@ internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, sourc
     val shown = state ?: return
     val finished = run?.takeIf { it.state.final }
     val entries = shown.shelf?.help?.entries.orEmpty()
-    if (entries.isEmpty() && !shown.muted && finished == null) return
+    // Pressing its last button does not take the card away: the focus would have nowhere to go.
+    var used by remember { mutableStateOf(false) }
+    if (entries.isEmpty() && !shown.muted && finished == null && !used) return
 
     val c = Xd.colors
     val scope = rememberCoroutineScope()
@@ -98,11 +110,27 @@ internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, sourc
     var said by remember { mutableStateOf<Said?>(null) }
     var busy by remember { mutableStateOf(false) }
     var undone by remember { mutableStateOf(0) }
-    val head = remember { FocusRequester() }
-    // The button pressed goes away with its line: a controller lands on the fold.
-    if (Xd.controller && undone > 0) LaunchedEffect(undone) {
+    // The button just pressed. It may go away once the notebook is read again: the focus lands on what is left.
+    var pressed by remember { mutableStateOf<String?>(null) }
+    val place = remember { FocusRequester() }
+    val closeAll = remember { FocusRequester() }
+    val leaveTouchMode = rememberLeaveTouchMode()
+    val keepsFocus = rememberKeepsFocus()
+    LaunchedEffect(shown) {
+        val button = pressed ?: return@LaunchedEffect
+        pressed = null
+        val still = if (button == TURN_ON) shown.muted else shown.shelf == null || button in shown.shelf.undoable
+        if (still || !keepsFocus()) return@LaunchedEffect
+        leaveTouchMode()
         repeat(3) { withFrameNanos { } }
-        runCatching { head.requestFocus() }
+        runCatching { (if (all) closeAll else place).requestFocus() }
+    }
+
+    /** The notebook or the mute changed under [button]. */
+    fun changed(button: String) {
+        used = true
+        pressed = button
+        HelpChanges.count++
     }
 
     fun undo(entry: HelpEntry) {
@@ -121,51 +149,66 @@ internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, sourc
                 .onFailure { said = Said(R.string.adv_save_failed) }
             busy = false
             undone++
-            HelpChanges.count++
+            changed(entry.id)
         }
     }
 
-    val rows = shown.shelf?.let { helpRows(it.help, it.undoable) } ?: HelpRows(emptyList(), emptyList())
+    val rows = shown.shelf?.let { helpRows(it.help, it.undoable, it.stays) } ?: HelpRows(emptyList(), emptyList())
+
+    // One of them always exists; with no button left it is the card itself.
+    val land = when {
+        finished != null -> REVIEW
+        else -> (rows.inEffect + rows.history.take(HISTORY_SHOWN)).firstOrNull { it.canUndo }?.entry?.id
+            ?: SEE_ALL.takeIf { rows.history.size > HISTORY_SHOWN } ?: TURN_ON.takeIf { shown.muted }
+    }
+    fun landing(id: String): Modifier = if (land == id) Modifier.focusRequester(place) else Modifier
 
     @Composable
-    fun Lines(lines: List<HelpRow>) {
-        for (row in lines) key(row.entry.id) { HelpLine(row, asking = asking == row.entry.id, onUndo = { undo(row.entry) }) }
+    fun Lines(lines: List<HelpRow>, onPage: Boolean) {
+        for (row in lines) key(row.entry.id) {
+            HelpLine(row, asking = asking == row.entry.id, if (onPage) landing(row.entry.id) else Modifier, onUndo = { undo(row.entry) })
+        }
     }
 
-    XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.adv_h_title), icon = XdIcons.reset) {
+    val itself = if (land != null || !used) Modifier else Modifier.focusRequester(place).focusRing(xdRound(XdRadius.lg)).focusable()
+    XdCard(Modifier.fillMaxWidth().then(itself), title = stringResource(R.string.adv_h_title), icon = XdIcons.reset) {
         if (shown.muted) {
             Text(stringResource(R.string.adv_h_muted), style = XdText.bodySm, color = c.fg2)
             XdButton(stringResource(R.string.adv_h_unmute), {
                 from.unmute(titleId)
-                HelpChanges.count++
-            }, TOUCH_HEIGHT)
+                changed(TURN_ON)
+            }, TOUCH_HEIGHT.then(landing(TURN_ON)))
         }
         if (shown.shelf == null) Text(stringResource(R.string.adv_h_unreadable), style = XdText.note, color = c.fg3)
         else if (entries.isEmpty()) Text(stringResource(R.string.adv_h_none), style = XdText.note, color = c.fg3)
         if (rows.inEffect.isNotEmpty()) {
             XdEyebrow(stringResource(R.string.adv_h_now))
-            Lines(rows.inEffect)
+            Lines(rows.inEffect, onPage = true)
         }
         if (rows.history.isNotEmpty()) {
             XdEyebrow(stringResource(R.string.adv_h_history))
-            Lines(rows.history.take(HISTORY_SHOWN))
-            if (rows.history.size > HISTORY_SHOWN) SheetLine(stringResource(R.string.adv_h_all, rows.history.size), { all = true })
+            Lines(rows.history.take(HISTORY_SHOWN), onPage = true)
+            if (rows.history.size > HISTORY_SHOWN) SheetLine(stringResource(R.string.adv_h_all, rows.history.size), { all = true }, landing(SEE_ALL))
         }
         said?.let { Text(saidText(it), style = XdText.note, color = c.fg) }
         if (rows.inEffect.isNotEmpty() || rows.history.any { it.canUndo }) {
             Text(stringResource(R.string.adv_h_only_ours), style = XdText.note, color = c.fg3)
         }
         if (finished != null) {
-            Fold(stringResource(R.string.adv_h_review), open, { open = !open }, Modifier.focusRequester(head))
+            Fold(stringResource(R.string.adv_h_review), open, { open = !open }, landing(REVIEW))
             // Read again after an undo from the history, which these suggestions would not hear of.
             if (open) key(finished.runId, undone) { Suggestions(from, finished, titleId, name) }
         }
     }
 
     if (all) XdSheet(onDismiss = { all = false }, title = stringResource(R.string.adv_h_title), subtitle = name, page = true,
-        actions = { XdButton(stringResource(R.string.common_close), { all = false }, TOUCH_HEIGHT) }) {
+        actions = { XdButton(stringResource(R.string.common_close), { all = false }, TOUCH_HEIGHT.focusRequester(closeAll)) }) {
+        // Opened by a controller with the window still in touch mode, no button would take the focus.
+        val leaveTouch = rememberLeaveTouchMode()
+        val keeps = rememberKeepsFocus()
+        LaunchedEffect(Unit) { if (keeps()) leaveTouch() }
         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Lines(rows.history)
+            Lines(rows.history, onPage = false)
             said?.let { Text(saidText(it), style = XdText.note, color = Xd.colors.fg) }
         }
     }
@@ -173,7 +216,7 @@ internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, sourc
 
 /** A change: from what to what, what came of it and, where the game still holds it, Undo. */
 @Composable
-private fun HelpLine(row: HelpRow, asking: Boolean, onUndo: () -> Unit) {
+private fun HelpLine(row: HelpRow, asking: Boolean, button: Modifier, onUndo: () -> Unit) {
     val c = Xd.colors
     val context = LocalContext.current
     val entry = row.entry
@@ -194,7 +237,7 @@ private fun HelpLine(row: HelpRow, asking: Boolean, onUndo: () -> Unit) {
                 asking -> R.string.adv_h_restore_anyway
                 else -> R.string.adv_h_restore
             }
-            XdButton(stringResource(action), onUndo, TOUCH_HEIGHT, icon = XdIcons.reset)
+            XdButton(stringResource(action), onUndo, TOUCH_HEIGHT.then(button), icon = XdIcons.reset)
         }
     }
 }
@@ -215,7 +258,9 @@ private fun Suggestions(from: GameHelpSource, run: SessionRun, titleId: String, 
     val scope = rememberCoroutineScope()
     val writes = remember(review) { AdviceWrites(review.applied) }
     val notebook = remember(review) { from.notebook(review) }
-    for (f in review.advice) key(f.rule) {
-        AdviceCard(f, review, writes, initial = false, guard = null, onToggle = { writes.toggle(f, notebook, scope) }, onNotNow = null)
+    var shown by remember(review) { mutableStateOf(review) }
+    for (f in shown.advice) key(f.rule) {
+        AdviceCard(f, shown, writes, initial = false, guard = null,
+            onToggle = { writes.toggle(f, notebook, scope) { now -> shown = refreshed(shown, now, writes.touched) } }, onNotNow = null)
     }
 }

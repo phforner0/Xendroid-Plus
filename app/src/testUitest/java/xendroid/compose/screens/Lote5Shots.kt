@@ -192,13 +192,13 @@ class Lote5Shots {
         clock[0] += 8_000
         store.running(begun.runId, title, d, Fixture.P1)
         clock[0] += minutes * 60_000
+        if (markers > 0) store.saveEvents(begun.runId, xendroid.compose.sessions.RunEventLog(events =
+            List(markers) { xendroid.compose.sessions.RunEvent(60_000L * (it + 1), "marker", "scene") }))
         if (state == RunState.ENDED) store.finish(begun.runId, RunState.ENDED, reason, perf)
         else {
             store.heartbeat(begun.runId, perf)
             store.reconcile { ProcessFate(alive = false, crashed = state == RunState.FAILED, reason = reason, backtrace = crash) }
         }
-        if (markers > 0) store.saveEvents(begun.runId, xendroid.compose.sessions.RunEventLog(events =
-            List(markers) { xendroid.compose.sessions.RunEvent(60_000L * (it + 1), "marker", "scene") }))
     }
 
     private fun logcatLine(millis: Long) = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.US).format(java.util.Date(millis)) +

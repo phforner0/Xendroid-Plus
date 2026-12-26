@@ -170,7 +170,8 @@ private val directoryMonitors = java.util.concurrent.ConcurrentHashMap<String, A
  * one JVM cannot hold two locks on a file) and processes (a file lock).
  */
 fun <T> withDirectoryLock(dir: File, block: () -> T): T {
-    check(dir.isDirectory || dir.mkdirs()) { "Cannot create ${dir.name}" }
+    // Asked again after mkdirs: it answers false when another thread or process just made it.
+    check(dir.isDirectory || dir.mkdirs() || dir.isDirectory) { "Cannot create ${dir.name}" }
     return synchronized(directoryMonitors.computeIfAbsent(dir.canonicalPath) { Any() }) {
         RandomAccessFile(File(dir, ".lock"), "rw").use { file -> file.channel.lock().use { block() } }
     }

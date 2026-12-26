@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.StringRes
 import kotlinx.coroutines.delay
 import xendroid.compose.Application
+import xendroid.compose.BuildConfig
 import xendroid.compose.R
 import xendroid.compose.compatibility.AppliedProfile
 import xendroid.compose.compatibility.SettingsProfileStore
@@ -11,6 +12,7 @@ import xendroid.compose.compatibility.SettingsProfiles
 import xendroid.compose.settings.ConfigHandle
 import xendroid.compose.settings.ConfigStore
 import xendroid.compose.settings.ConfigValueShape
+import xendroid.compose.settings.OpenGameEditors
 import xendroid.compose.settings.ProfileBootGuard
 import xendroid.compose.settings.Setting
 import xendroid.compose.settings.SettingsSchema
@@ -48,7 +50,11 @@ class SessionReview(
     val facts: SessionFacts = SessionFacts(run, events, strip),
     /** Suggestions of this session already in the game: the rule and its notebook entry. */
     val applied: Map<SessionAdvice.Rule, String> = emptyMap(),
-)
+) {
+    /** The same session with [advice] to show instead. */
+    internal fun with(advice: List<Finding>, before: Map<String, String?> = this.before) =
+        SessionReview(run, titleId, name, advice, strip, events, before, facts, applied)
+}
 
 /** What the sheet remembers between two looks; the app's is [SessionAdvicePrefs]. */
 internal interface ReviewMemory {
@@ -62,14 +68,19 @@ internal interface ReviewMemory {
 }
 
 /** A game's notebook and which of its entries can still be undone. */
-internal class HelpShelf(val help: GameHelp, val undoable: Set<String> = emptySet()) {
-    /** The entries made from [runId] that the game still holds, oldest first. */
+/** [stays]: [GameHelpStore.Standing.stays]. */
+internal class HelpShelf(val help: GameHelp, val undoable: Set<String> = emptySet(), val stays: Set<String> = emptySet()) {
+    constructor(help: GameHelp, now: GameHelpStore.Standing) : this(help, now.undoable, now.stays)
+
+    /** The entries made from [runId] that the game still holds, oldest first; one whose undo is not finished is still there. */
     fun appliedFrom(runId: String): List<HelpEntry> =
-        help.entries.filter { it.state == State.KEPT && it.base.firstOrNull()?.runId == runId && it.id in undoable }
+        help.entries.filter { it.base.firstOrNull()?.runId == runId && (it.state == State.KEPT && it.id in undoable || it.state == State.UNDOING) }
 }
 
 /** What looking for a session reads: files and the game's settings. Off the main thread. */
 internal interface ReviewSources {
+    /** The installed version, as [SessionRun.buildVersion] has it. */
+    val build: String
     /** The runs, newest first, after closing the ones a dead process left open. */
     fun runs(): List<SessionRun>
     fun facts(run: SessionRun, runs: List<SessionRun>): SessionFacts
@@ -77,8 +88,11 @@ internal interface ReviewSources {
     suspend fun game(titleId: String?, path: String): Pair<String?, String?>
     /** The game's notebook, with what a dead process left half done settled. */
     fun shelf(titleId: String): HelpShelf
-    /** The rules over [facts], with [asBefore] in place of the game's own values (null: it had none). */
-    fun advise(facts: SessionFacts, titleId: String, asBefore: Map<String, String?>): List<Finding>
+    /**
+     * The rules over [facts], with [asBefore] in place of the game's own values (null: it had none),
+     * whatever was tried before of what is [inForce] now.
+     */
+    fun advise(facts: SessionFacts, titleId: String, asBefore: Map<String, String?>, inForce: List<HelpEntry>): List<Finding>
     /** The values the game's next session would read. */
     fun current(titleId: String, keys: Set<String>): Map<String, String?>
 }
@@ -116,6 +130,8 @@ internal suspend fun lookForReview(
         memory.reviewed = run.runId
         return null
     }
+    // A session from before an update: its game's page still has it.
+    if (keep == null && run.buildVersion != sources.build) return nothing()
     var facts = sources.facts(run, runs)
     if (keep == null && !SessionAdvice.worthALook(facts)) return nothing()
     val (title, name) = sources.game(run.titleId, run.gamePath)
@@ -133,7 +149,7 @@ internal suspend fun lookForReview(
 /** The player closed the sheet or decided: the session is not offered again. */
 internal fun markSeen(memory: ReviewMemory, review: SessionReview, now: Long = System.currentTimeMillis()) {
     memory.reviewed = review.run.runId
-    if (review.advice.any { !it.rule.error }) memory.performanceShown(review.titleId, now)
+    if (review.advice.any { !it.rule.error && it.values.isNotEmpty() }) memory.performanceShown(review.titleId, now)
 }
 
 /** A performance finding with nothing to change does not bring the sheet up; the game's page shows it. */
@@ -146,6 +162,25 @@ internal fun reviewFor(sources: ReviewSources, run: SessionRun, runs: List<Sessi
     return reviewOf(sources, facts, titleId, name, found.findings, found.mine)
 }
 
+/** [review] after a write to its game: what the rules say now, by the session's own facts. */
+internal fun reviewAgain(sources: ReviewSources, review: SessionReview): SessionReview {
+    val found = found(sources, review.facts, review.titleId)
+    return reviewOf(sources, review.facts, review.titleId, review.name, found.findings, found.mine)
+}
+
+/**
+ * [shown] once the rules were asked again ([now]): what they no longer say goes, and what they say
+ * otherwise is said so. What was applied or undone here ([touched]) stays as it is, with its
+ * button, and nothing else about the same settings beside it.
+ */
+internal fun refreshed(shown: SessionReview, now: SessionReview, touched: Set<SessionAdvice.Rule>): SessionReview {
+    val stays = shown.advice.filter { it.rule in touched }.flatMap { it.values.keys }.toSet()
+    val advice = shown.advice.mapNotNull { f ->
+        if (f.rule in touched) f else now.advice.firstOrNull { it.rule == f.rule && it.values.keys.none(stays::contains) }
+    }
+    return shown.with(advice, now.before + shown.before.filterKeys { it in stays })
+}
+
 internal fun titleIdOf(raw: String?): String? = raw?.uppercase()?.takeIf { it.matches(Regex("[0-9A-F]{8}")) && it != "00000000" }
 
 internal fun ruleOf(id: String): SessionAdvice.Rule? = SessionAdvice.Rule.entries.firstOrNull { it.id == id }
@@ -156,13 +191,13 @@ private class Found(val findings: List<Finding>, val mine: List<HelpEntry>)
 private fun found(sources: ReviewSources, facts: SessionFacts, titleId: String): Found {
     val mine = runCatching { sources.shelf(titleId).appliedFrom(facts.run.runId) }.getOrDefault(emptyList())
     val asBefore = buildMap<String, String?> { for (e in mine.asReversed()) for ((key, c) in e.change) put(key, c.before) }
-    val said = sources.advise(facts, titleId, asBefore)
-    // One the rules no longer say keeps its Undo.
+    val said = sources.advise(facts, titleId, asBefore, mine)
+    // One the rules no longer say keeps its Undo, after what they do say and with nothing claimed of it.
     val lost = mine.mapNotNull { e ->
         ruleOf(e.rule)?.takeIf { rule -> said.none { it.rule == rule } }
             ?.let { Finding(it, Certainty.POSSIBLE, emptyList(), values = e.change.mapValues { c -> c.value.wrote }) }
     }
-    return Found(lost + said, mine)
+    return Found(said + lost, mine)
 }
 
 private fun reviewOf(sources: ReviewSources, facts: SessionFacts, titleId: String, name: String, findings: List<Finding>,
@@ -176,7 +211,9 @@ private fun reviewOf(sources: ReviewSources, facts: SessionFacts, titleId: Strin
 
 /**
  * The game as the rules need it. [own]: its own values; [inherited]: the global one of a setting;
- * [asBefore]: values to see in place of the game's own (null: it had none).
+ * [asBefore]: values to see in place of the game's own (null: it had none). What the boot guard
+ * does next depends on what the game holds now, not on those. What is [inForce] was applied again
+ * after whatever came of it before.
  */
 internal fun gameOf(
     own: Map<String, String>,
@@ -185,6 +222,7 @@ internal fun gameOf(
     tried: List<Tried>,
     profile: AppliedProfile?,
     asBefore: Map<String, String?> = emptyMap(),
+    inForce: List<HelpEntry> = emptyList(),
 ): SessionAdvice.Game {
     val mine = own.toMutableMap()
     asBefore.forEach { (key, value) -> if (value == null) mine.remove(key) else mine[key] = value }
@@ -194,8 +232,8 @@ internal fun gameOf(
     return SessionAdvice.Game(
         own = mine.keys,
         saved = { key -> mine[key] ?: inherited(key) ?: SettingsSchema.byKey[key]?.let(::defaultRaw) },
-        guard = ProfileBootGuard.nextLaunch(guard, mine),
-        tried = tried,
+        guard = ProfileBootGuard.nextLaunch(guard, own),
+        tried = tried.filter { t -> inForce.none { it.rule == t.rule && SessionAdvice.wrote(it.change.mapValues { c -> c.value.wrote }) == t.wrote } },
         profileUndo = profileUndo,
     )
 }
@@ -215,11 +253,13 @@ interface AdviceNotebook {
     fun undo(entryId: String): HelpEntry?
     /** The notebook, for the report. */
     fun history(): GameHelp?
+    /** What the rules say after a write; null when they are not asked. */
+    fun again(): SessionReview? = null
 }
 
 /** [facts]: the session that gave the suggestions, kept with each change. */
-internal class StoredNotebook(private val store: () -> GameHelpStore, private val titleId: String, private val facts: SessionFacts) :
-    AdviceNotebook {
+internal class StoredNotebook(private val store: () -> GameHelpStore, private val titleId: String, private val facts: SessionFacts,
+                              private val ask: () -> SessionReview? = { null }) : AdviceNotebook {
     override fun apply(finding: Finding): Applied =
         if (finding.values.isEmpty()) Applied.Not(NotApplied.ALREADY)
         // No session is followed to judge it yet: kept at once, with its Undo in the history.
@@ -228,6 +268,8 @@ internal class StoredNotebook(private val store: () -> GameHelpStore, private va
     override fun undo(entryId: String): HelpEntry? = store().undo(titleId, entryId)
 
     override fun history(): GameHelp = store().help(titleId)
+
+    override fun again(): SessionReview? = ask()
 }
 
 /** Looking for a session to review on this phone. */
@@ -241,8 +283,11 @@ object SessionReviews {
 
     fun notebook(context: Context, review: SessionReview): AdviceNotebook {
         val app = context.applicationContext
-        return StoredNotebook({ GameHelps.store(app) }, review.titleId, review.facts)
+        return StoredNotebook({ GameHelps.store(app) }, review.titleId, review.facts) { reviewAgain(DeviceSources(app), review) }
     }
+
+    /** Finishes what a dead process left half done, in any game; true when something changed. Off the main thread. */
+    fun settle(context: Context): Boolean = GameHelps.store(context.applicationContext).reconcileOpen()
 }
 
 /** The app's own files. */
@@ -250,6 +295,8 @@ internal class DeviceSources(
     private val context: Context,
     private val gameName: suspend (titleId: String?, path: String) -> Pair<String?, String?> = { id, _ -> id to null },
 ) : ReviewSources {
+    override val build: String get() = BuildConfig.VERSION_NAME
+
     override fun runs(): List<SessionRun> {
         val store = SessionRuns.store()
         // A game process that just died may have left its run open: close it first (as the
@@ -266,12 +313,15 @@ internal class DeviceSources(
     override suspend fun game(titleId: String?, path: String): Pair<String?, String?> = gameName(titleId, path)
 
     override fun shelf(titleId: String): HelpShelf {
+        // The game's page may have edits not saved yet: the rules see the game as the player does.
+        // One that cannot be saved now stays in its editor; the history is there to see all the same.
+        runCatching { OpenGameEditors.save(titleId) }
         val store = GameHelps.store(context)
         val help = store.reconcile(titleId)
-        return HelpShelf(help, store.undoable(titleId))
+        return HelpShelf(help, store.standing(titleId))
     }
 
-    override fun advise(facts: SessionFacts, titleId: String, asBefore: Map<String, String?>): List<Finding> =
+    override fun advise(facts: SessionFacts, titleId: String, asBefore: Map<String, String?>, inForce: List<HelpEntry>): List<Finding> =
         withConfigs(titleId) { game, global ->
             val own = SettingsSchema.allSettings.mapNotNull { s -> read(game, s.key)?.let { s.key to it } }.toMap()
             val data = Application.get_internal_data_dir()
@@ -282,6 +332,7 @@ internal class DeviceSources(
                 tried = runCatching { GameHelps.store(context).help(titleId).tried }.getOrDefault(emptyList()),
                 profile = runCatching { appliedProfile(titleId) }.getOrNull(),
                 asBefore = asBefore,
+                inForce = inForce,
             ))
         }
 
@@ -349,11 +400,11 @@ internal class HelpRow(val entry: HelpEntry, val label: HelpLabel, val canUndo: 
 /** [inEffect]: what self-help has in the game now; [history]: the rest. Both newest first. */
 internal class HelpRows(val inEffect: List<HelpRow>, val history: List<HelpRow>)
 
-internal fun helpRows(help: GameHelp, undoable: Set<String>): HelpRows {
+internal fun helpRows(help: GameHelp, undoable: Set<String>, stays: Set<String> = emptySet()): HelpRows {
     val rows = help.entries.asReversed().map { entry ->
         val canUndo = entry.id in undoable
         val label = when (entry.state) {
-            State.KEPT -> if (canUndo) HelpLabel.KEPT else HelpLabel.CHANGED
+            State.KEPT -> if (canUndo || entry.id in stays) HelpLabel.KEPT else HelpLabel.CHANGED
             State.UNDONE -> if (entry.source == Source.GUARD) HelpLabel.PUT_BACK else HelpLabel.UNDONE
             State.CLOSED -> when {
                 Why.AUTO_REVERTED in entry.why -> HelpLabel.BY_APP

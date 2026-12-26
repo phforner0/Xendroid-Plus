@@ -54,6 +54,19 @@ class GameSettingsViewModel(
     // need a finite, independent final flush rather than launching on a cancelled scope.
     private val saveScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** Self-help writes the same file from this very page: neither may lose the other's change. */
+    private val editor = object : OpenGameEditors.Editor {
+        override val titleId get() = repo.titleId
+        override fun save() {
+            runCatching { repo.flush() }.onFailure { fail(it) }.getOrThrow()
+        }
+        override fun reread() {
+            runCatching { repo.flush(); repo.reload(); reloadAll() }.onFailure { fail(it) }
+            // A profile may have gone with those values, or come back.
+            saveScope.launch { loadProfiles() }
+        }
+    }
+
     /** Off-main load (ensureLoaded() can sleep + System.loadLibrary on delay-load devices). */
     private fun load() {
         viewModelScope.launch(Dispatchers.IO) {
@@ -201,7 +214,8 @@ class GameSettingsViewModel(
             val (here, elsewhere) = store.forTitle(parsed.profiles, repo.titleId)
                 .map { p -> p to (device?.let { SettingsProfiles.unmet(p.profile.requires, it) } ?: listOf("this phone is not known yet")) }
                 .partition { it.second.isEmpty() }
-            _profiles.value = ProfilesState(here.map { it.first }, elsewhere, parsed.skipped, store.applied(repo.titleId), device)
+            _profiles.value = ProfilesState(here.map { it.first }, elsewhere, parsed.skipped,
+                store.inEffect(repo.titleId, repo.overrideValues()), device)
         }.onFailure { Log.w("GameSettingsViewModel", "Loading settings profiles failed", it) }
     }
 
@@ -243,12 +257,13 @@ class GameSettingsViewModel(
                 when (preview) {
                     is ProfilePreview.Apply -> {
                         if (preview.plan.writes.isEmpty()) return@runCatching
+                        val old = store.applied(repo.titleId)
                         // Recorded first: if the write never lands, restoring finds nothing of it to undo.
                         store.recordApplied(repo.titleId, preview.profile, preview.plan)
                         try {
                             repo.applyPlan(preview.plan.expected, preview.plan.writes)
                         } catch (t: Throwable) {
-                            runCatching { store.clearApplied(repo.titleId) }
+                            runCatching { store.putBack(repo.titleId, old) }
                             throw t
                         }
                         _profileMessage.value = ProfileMessage.Applied(preview.profile.profile.name, preview.plan.writes.size)
@@ -384,7 +399,10 @@ class GameSettingsViewModel(
 
     // Last in the class: the load runs on another thread and reads the state flows above, which
     // must be initialized before it starts.
-    init { load() }
+    init {
+        OpenGameEditors.add(editor)
+        load()
+    }
 
     /** Re-read after a pause; the override set is already in memory so this is cheap. */
     fun onResume() = load()
@@ -392,7 +410,10 @@ class GameSettingsViewModel(
     override fun onCleared() {
         saveScope.launch {
             try { runCatching { repo.flush() }.onFailure { fail(it) } }
-            finally { saveScope.cancel() }
+            finally {
+                OpenGameEditors.remove(editor)
+                saveScope.cancel()
+            }
         }
     }
 }

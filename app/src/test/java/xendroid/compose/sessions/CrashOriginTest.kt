@@ -45,7 +45,7 @@ class CrashOriginTest {
     @Test fun theGamesOwnCodeIsNeitherTheDriversNorTheCores() {
         // The names the code cache had in stored tombstones and ANR traces, with their last component only.
         for (file in listOf("memfd:xenia_code_cache_71318475488210 (deleted)", "xenia_code_cache_47219331075 (deleted)",
-            "memfd:xenia_jit (deleted)", "[anon:xenia-code-cache]", "<anonymous:7a3c5f1000>", "<unknown>")) {
+            "memfd:xenia_jit (deleted)", "[anon:xenia-code-cache]", "<anonymous:7a3c5f1000>")) {
             assertEquals(file, CrashOrigin.GUEST_CODE, CrashOrigin.of(crash(file, "libe.so (_ZN2xe3cpu9ProcessorEv+4)")))
         }
     }
@@ -62,6 +62,24 @@ class CrashOriginTest {
             "#00 pc 0000000000000000  <unknown>", "#01 pc 00000000001a2b3c  libvulkan_freedreno.so (tu_x+4)")))
         assertEquals(CrashOrigin.DRIVER, CrashOrigin.of(run))
         assertEquals(CrashOrigin.UNKNOWN, CrashOrigin.of(run.copy(nativeBacktrace = NativeBacktrace(frames = listOf("#00 pc 0000000000000000  <unknown>")))))
+    }
+
+    /** The game's translated code is always mapped: an address in no mapping is a broken pointer, whoever followed it. */
+    @Test fun aJumpToNowhereIsTheCallers() {
+        assertEquals(CrashOrigin.DRIVER, CrashOrigin.of(crash("<unknown>", "libvulkan_freedreno.so (tu_CmdDraw+40)")))
+        assertEquals(CrashOrigin.GUEST_CODE, CrashOrigin.of(crash("<unknown>", "memfd:xenia_code_cache_1 (deleted)", "libe.so")))
+        assertEquals(CrashOrigin.UNKNOWN, CrashOrigin.of(crash("<unknown>")))
+    }
+
+    @Test fun whatTheStackSaysOfAnUnknownOrigin() {
+        assertEquals(false, CrashOrigin.elsewhere(crash()))
+        assertEquals(false, CrashOrigin.elsewhere(crash("libc.so (abort+168)", "<unknown>")))
+        assertEquals(false, CrashOrigin.elsewhere(crash("libe.so (x+4)")))
+        assertEquals(true, CrashOrigin.elsewhere(crash("libart.so (nterp_helper+4)")))
+        assertEquals(true, CrashOrigin.elsewhere(crash("libc.so (scudo::die()+4)", "libe.so (x+4)")))
+        assertEquals(true, CrashOrigin.outOfMemory(crash("libc.so (scudo::die()+4)", "libc.so (scudo::reportMapError(unsigned long)+4)")))
+        assertEquals(false, CrashOrigin.outOfMemory(crash("libc.so (scudo::die()+4)", "libc.so (scudo::reportHeaderCorruption(void*)+4)")))
+        assertEquals("the driver's own word is not the allocator's", false, CrashOrigin.outOfMemory(crash("libvulkan_freedreno.so (reportOutOfMemory+4)")))
     }
 
     /** Two stored crashes ("Scudo ERROR: internal map failure (NO MEMORY)"): memory had run out, whoever asked for some. */

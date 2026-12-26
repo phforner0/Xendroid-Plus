@@ -3,6 +3,10 @@ package xendroid.compose.screens
 import android.view.KeyEvent as NativeKeyEvent
 import androidx.activity.ComponentDialog
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
@@ -105,19 +109,20 @@ class SessionAdviceSheetTest {
     private val explains = Finding(SessionAdvice.Rule.CRASH, Certainty.PROVEN, listOf(Evidence("adv_r_crash_app")))
     private val before = mapOf<String, String?>(SessionAdvice.SCALE_X to "2", SessionAdvice.SCALE_Y to "2", SessionAdvice.AUDIO_BURSTS to "4")
 
-    private fun notebook(write: (Finding) -> Applied, taken: () -> HelpEntry?) = object : AdviceNotebook {
+    private fun notebook(write: (Finding) -> Applied, taken: () -> HelpEntry?, now: () -> SessionReview?) = object : AdviceNotebook {
         override fun apply(finding: Finding) = write(finding)
         override fun undo(entryId: String): HelpEntry? = taken().also { undone += entryId }
         override fun history(): GameHelp? = null
+        override fun again() = now()
     }
 
     private fun sheet(
         vararg findings: Finding, mode: InputMode = InputMode.TOUCH, touchMode: Boolean = mode == InputMode.TOUCH,
         strip: SessionStrip? = null, run: SessionRun = run(), write: (Finding) -> Applied = { applied += it; Applied.Done(entry()) },
-        taken: () -> HelpEntry? = { entry(State.UNDONE) },
+        taken: () -> HelpEntry? = { entry(State.UNDONE) }, again: List<Finding>? = null,
     ) {
         val review = SessionReview(run, "4D5307E6", "Halo 3", findings.toList(), strip = strip, before = before)
-        val book = notebook(write, taken)
+        val book = notebook(write, taken) { again?.let { SessionReview(run, "4D5307E6", "Halo 3", it, before = before) } }
         compose.app(mode, touchMode = touchMode) {
             SessionAdviceSheet(review, onDismiss = { closed++ }, notebook = book)
         }
@@ -128,6 +133,7 @@ class SessionAdviceSheetTest {
     }
 
     private fun text(id: Int, vararg args: Any) = Fixture.context.getString(id, *args)
+    private fun others(count: Int) = Fixture.context.resources.getQuantityString(R.plurals.adv_more, count, count)
     private fun node(id: Int, vararg args: Any) = compose.onNodeWithText(text(id, *args))
 
     /** Past the 500 ms the main action waits, and the frames the focus waits. */
@@ -169,7 +175,7 @@ class SessionAdviceSheetTest {
         node(R.string.adv_mute_game).assertDoesNotExist()
         compose.screen("advice/folha-retrato")
 
-        node(R.string.adv_more, 1).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
+        compose.onNodeWithText(others(1)).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
         node(R.string.adv_t_audio).assertExists()
         node(R.string.adv_less_often).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
         listOf(R.string.adv_mute_here, R.string.adv_mute_rule, R.string.adv_quiet, R.string.adv_mute_game, R.string.adv_never)
@@ -183,6 +189,7 @@ class SessionAdviceSheetTest {
         compose.waitUntil(5_000) { applied.isNotEmpty() }
         compose.waitForIdle()
         node(R.string.adv_applied).assertExists()
+        settle()
         node(R.string.xd_undo).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
         compose.waitUntil(5_000) { undone.isNotEmpty() }
         compose.waitForIdle()
@@ -204,10 +211,37 @@ class SessionAdviceSheetTest {
         settle()
         node(R.string.adv_apply).performScrollTo().performClick()
         waitForText(R.string.adv_applied)
+        settle()
         node(R.string.xd_undo).performScrollTo().performClick()
         compose.waitUntil(5_000) { undone.isNotEmpty() }
         compose.waitForIdle()
         compose.onNodeWithText(text(R.string.adv_undone_yours, "").substringBefore(':'), substring = true).assertExists()
+    }
+
+    /** The settings could not be written now: the game still has the change, and so does the card. */
+    @Test fun anUndoNotFinishedStillShowsAsApplied() {
+        sheet(scale, taken = { entry(State.UNDOING) })
+        settle()
+        node(R.string.adv_apply).performScrollTo().performClick()
+        waitForText(R.string.adv_applied)
+        settle()
+        node(R.string.xd_undo).performScrollTo().performClick()
+        waitForText(R.string.adv_undo_later)
+        node(R.string.adv_applied).assertExists()
+        node(R.string.xd_undo).assertExists()
+        node(R.string.adv_apply).assertDoesNotExist()
+    }
+
+    /** It failed once, and looking at the game again finished it. */
+    @Test fun anUndoFinishedByLookingAgainOffersToApply() {
+        sheet(scale, taken = { entry(State.UNDOING) }, again = listOf(scale))
+        settle()
+        node(R.string.adv_apply).performScrollTo().performClick()
+        waitForText(R.string.adv_applied)
+        settle()
+        node(R.string.xd_undo).performScrollTo().performClick()
+        waitForText(R.string.adv_apply)
+        node(R.string.adv_undo_later).assertDoesNotExist()
     }
 
     @Test fun theSessionIsSeenOnClosingNotOnShowing() {
@@ -244,6 +278,7 @@ class SessionAdviceSheetTest {
         compose.waitForIdle()
         compose.onAllNodesWithText(text(R.string.adv_r_crash_app)).assertCountEquals(1)
         assertEquals(listOf(null, "r"), asked)
+        settle()
         node(R.string.common_close).performClick()
         compose.waitForIdle()
         node(R.string.adv_r_crash_app).assertDoesNotExist()
@@ -289,10 +324,121 @@ class SessionAdviceSheetTest {
         compose.waitUntil(5_000) { applied.isNotEmpty() }
     }
 
+    /** O8: Undo comes up where Apply was, under the second press of a double one. */
+    @Test fun aDoubleTapAppliesAndDoesNotUndo() {
+        sheet(scale)
+        settle()
+        node(R.string.adv_apply).performClick()
+        waitForText(R.string.adv_applied)
+        node(R.string.xd_undo).performClick()
+        compose.waitForIdle()
+        assertTrue(undone.isEmpty())
+        settle()
+        node(R.string.xd_undo).performClick()
+        compose.waitUntil(5_000) { undone.isNotEmpty() }
+        // And the other way round.
+        waitForText(R.string.adv_apply)
+        node(R.string.adv_apply).performClick()
+        compose.waitForIdle()
+        assertEquals(1, applied.size)
+    }
+
+    @Test fun aSecondPressOfTheControllerDoesNotUndo() {
+        sheet(scale, mode = InputMode.CONTROLLER)
+        settle()
+        tap(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        waitForText(R.string.adv_applied)
+        compose.waitUntil(5_000) { compose.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty() }
+        node(R.string.xd_undo).assertIsFocused()
+        tap(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        assertTrue(undone.isEmpty())
+        settle()
+        tap(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        compose.waitUntil(5_000) { undone.isNotEmpty() }
+    }
+
+    /** A sheet that only explains starts on Close: the press it came up under does not close it unread. */
+    @Test fun aButtonHeldAsAnExplanationComesUpDoesNotCloseIt() {
+        compose.mainClock.autoAdvance = false
+        sheet(explains, mode = InputMode.CONTROLLER)
+        compose.mainClock.advanceTimeBy(200)
+        node(R.string.common_close).assertIsFocused()
+        press(NativeKeyEvent.KEYCODE_DPAD_CENTER, NativeKeyEvent.ACTION_DOWN)
+        compose.mainClock.advanceTimeBy(600)
+        press(NativeKeyEvent.KEYCODE_DPAD_CENTER, NativeKeyEvent.ACTION_DOWN, repeat = 1)
+        press(NativeKeyEvent.KEYCODE_DPAD_CENTER, NativeKeyEvent.ACTION_UP)
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(0, closed)
+        tap(NativeKeyEvent.KEYCODE_DPAD_CENTER)
+        assertEquals(1, closed)
+    }
+
+    /** A keyboard on the touch look: the focus follows from Apply to Undo and back. */
+    @Test fun aKeyboardKeepsTheFocusWithoutTheControllerLook() {
+        sheet(scale, touchMode = false)
+        settle()
+        node(R.string.adv_apply).assertIsFocused()
+        tap(NativeKeyEvent.KEYCODE_ENTER)
+        waitForText(R.string.adv_applied)
+        settle()
+        node(R.string.xd_undo).assertIsFocused()
+        tap(NativeKeyEvent.KEYCODE_ENTER)
+        waitForText(R.string.adv_apply)
+        settle()
+        node(R.string.adv_apply).assertIsFocused()
+    }
+
+    /** D6: with another driver the guard no longer goes back. The line saying so goes, and the focus stays with the change. */
+    @Test fun whatTheRulesNoLongerSayGoesAfterApplying() {
+        val guard = Finding(SessionAdvice.Rule.RESET_GAME, Certainty.POSSIBLE, listOf(Evidence("adv_r_guard")))
+        sheet(guard, scale, mode = InputMode.CONTROLLER, touchMode = true, again = listOf(scale))
+        settle()
+        node(R.string.adv_r_guard).assertExists()
+        compose.onNodeWithText(others(1)).performScrollTo().performClick()
+        compose.waitForIdle()
+        node(R.string.adv_apply).performScrollTo().performClick()
+        waitForText(R.string.adv_applied)
+        settle()
+        node(R.string.adv_r_guard).assertDoesNotExist()
+        node(R.string.xd_undo).assertIsFocused()
+    }
+
+    /** D3: a change half done is settled on every return, also with a sheet already up. */
+    @Test fun everyReturnToTheAppIsToldOf() {
+        var returns = 0
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        compose.app {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                AdviceHost(onReturn = { returns++ }) { SessionReview(run(), "4D5307E6", "Halo 3", listOf(explains)) }
+            }
+        }
+        compose.runOnUiThread { owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME) }
+        compose.waitForIdle()
+        node(R.string.adv_r_crash_app).assertExists()
+        assertEquals(1, returns)
+        compose.runOnUiThread {
+            owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+            owner.lifecycle.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+        }
+        compose.waitForIdle()
+        assertEquals(2, returns)
+    }
+
     @Test fun aControllerStartsOnTheMainActionFromTouchMode() {
         sheet(scale, mode = InputMode.CONTROLLER, touchMode = true)
         settle()
         node(R.string.adv_apply).assertIsFocused()
+    }
+
+    /** O4: what changes something comes before what only explains, and the focus is on it. */
+    @Test fun aControllerStartsOnTheChangeWithAnExplanationBesideIt() {
+        sheet(scale, explains, mode = InputMode.CONTROLLER, touchMode = true)
+        settle()
+        node(R.string.adv_apply).assertIsDisplayed().assertIsFocused()
+        compose.onNodeWithText(others(1)).assertExists()
     }
 
     @Test fun aControllerStartsOnTheMainActionInTheX360Look() {
@@ -316,7 +462,7 @@ class SessionAdviceSheetTest {
         settle()
         tap(NativeKeyEvent.KEYCODE_DPAD_RIGHT)
         node(R.string.adv_not_now).assertIsFocused()
-        for (next in listOf(text(R.string.adv_more, 1), text(R.string.adv_q_report), text(R.string.adv_less_often), text(R.string.common_close))) {
+        for (next in listOf(others(1), text(R.string.adv_q_report), text(R.string.adv_less_often), text(R.string.common_close))) {
             tap(NativeKeyEvent.KEYCODE_DPAD_DOWN)
             compose.onNodeWithText(next).assertIsFocused()
         }
@@ -326,6 +472,20 @@ class SessionAdviceSheetTest {
         sheet(scale, audio)
         node(R.string.adv_less_often).performScrollTo().performClick()
         node(R.string.adv_mute_game).assertExists()
+        back()
+        node(R.string.adv_mute_game).assertDoesNotExist()
+        assertEquals(0, closed)
+        back()
+        assertEquals(1, closed)
+    }
+
+    /** The fold of the others went with the last of them: B has nothing left to close but the sheet. */
+    @Test fun backAfterMutingWithTheOthersOpenClosesTheSheet() {
+        sheet(scale, audio)
+        compose.onNodeWithText(others(1)).performScrollTo().performClick()
+        node(R.string.adv_less_often).performScrollTo().performClick()
+        node(R.string.adv_mute_here).performScrollTo().performClick()
+        compose.waitForIdle()
         back()
         node(R.string.adv_mute_game).assertDoesNotExist()
         assertEquals(0, closed)
@@ -365,7 +525,7 @@ class SessionAdviceSheetTest {
 
     private fun strip(slices: Int) = SessionStrip(
         fps = List(slices) { if (it == 2) -1 else if (it % 2 == 0) 30 else 60 },
-        slow = List(slices) { if (it == 1) 4 else 0 }, compileMs = List(slices) { if (it == 1) 900 else 0 },
+        slow = List(slices) { if (it == 1) 4 else 0 }, slowCompiling = List(slices) { if (it == 1) 4 else 0 }, compileMs = List(slices) { if (it == 1) 900 else 0 },
         thermal = List(slices) { if (it == 4) 3 else 0 },
     )
 
