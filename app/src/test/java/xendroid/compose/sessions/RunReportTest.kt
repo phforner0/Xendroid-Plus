@@ -93,4 +93,28 @@ class RunReportTest {
         }
         assertFalse(folder.root.resolve("share/.run.zip.tmp").exists())
     }
+
+    @Test fun theStripGoesWithTheReportAndSaysNothingPersonal() {
+        val strip = SessionStripRecorder().apply { repeat(25) { second(StripSecond(fps = 30, slow = 1, thermal = 0)) } }.snapshot()
+        val shared = run.copy(patchesKey = "0a1b2c3d", opened = true,
+            changedInGame = listOf("GPU|framerate_limit", "pedro@example.com"))
+        val report = RunReports.build(shared, events, notes, device, now = 99, strip = strip)
+        assertEquals(strip, report.strip)
+        assertEquals(listOf("GPU|framerate_limit", "[email]"), report.run.changedInGame)
+        val lines = RunReports.preview(report)
+        assertTrue(lines.contains("Second by second: 3 slices of 10 s (FPS, hitches, pipelines, audio, heat)"))
+        assertTrue(lines.contains("Changed in the game's menu: GPU|framerate_limit, [email]"))
+        assertTrue(lines.contains("Patches at the start: 0a1b2c3d"))
+        assertTrue(lines.contains("Boot guard: the game opened"))
+        val zip = RunReports.write(folder.root.resolve("share/run.zip"), report)
+        ZipFile(zip).use { file ->
+            val text = file.getInputStream(file.getEntry("run-report.json")).readBytes().toString(Charsets.UTF_8)
+            assertEquals(report, Json.decodeFromString(RunReport.serializer(), text))
+            assertFalse("pedro" in text.lowercase())
+        }
+        // An older run: nothing recorded, nothing said.
+        val old = RunReports.build(run, events, notes, device, now = 99)
+        assertNull(old.strip)
+        assertTrue(RunReports.preview(old).none { "Second by second" in it || "menu" in it || "Patches" in it || "guard" in it })
+    }
 }

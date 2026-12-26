@@ -59,6 +59,13 @@ object SessionRuns {
         }
     }
 
+    /**
+     * Whether this phone tells a kill for memory from any other: where it does not, one shows up
+     * as signal 9, like every other kill. Null where the platform cannot say (before API 30).
+     */
+    fun tellsMemoryKills(): Boolean? =
+        if (Build.VERSION.SDK_INT >= 30) runCatching { ActivityManager.isLowMemoryKillReportSupported() }.getOrNull() else null
+
     const val EXIT_CODE_GPU_DEVICE_LOST = 86
 
     /** Pure exit-reason classifier (shared by Android API 30+ reconciliation and JVM tests). */
@@ -67,10 +74,10 @@ object SessionRuns {
         ApplicationExitInfo.REASON_CRASH_NATIVE -> true to "native crash"
         ApplicationExitInfo.REASON_ANR -> true to "not responding (ANR)"
         ApplicationExitInfo.REASON_INITIALIZATION_FAILURE -> true to "initialization failure"
-        ApplicationExitInfo.REASON_LOW_MEMORY -> false to "killed by the system for memory"
+        ApplicationExitInfo.REASON_LOW_MEMORY -> false to OutsideKill.MEMORY_REASON
         ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> false to "killed for excessive resource use"
         ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED -> false to "stopped by the user"
-        ApplicationExitInfo.REASON_SIGNALED -> false to "killed (signal $status)"
+        ApplicationExitInfo.REASON_SIGNALED -> false to OutsideKill.signalReason(status)
         ApplicationExitInfo.REASON_EXIT_SELF -> {
             // Android waitpid()-style status packs exit code in bits 8..15 on some OS builds,
             // while other paths pass raw exit status directly.

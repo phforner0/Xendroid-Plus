@@ -439,10 +439,14 @@ class Ajustes2Shots {
             pid = 1, startedAt = 0, titleId = "4D5307E6", runningAt = 1_000, lastSeenAt = 1_000 + minutes * 60_000,
             endedAt = 1_000 + minutes * 60_000, endReason = reason, performance = perf)
 
-    private fun advice(run: xendroid.compose.sessions.SessionRun, vararg settings: Pair<String, String>) {
+    private fun advice(run: xendroid.compose.sessions.SessionRun, vararg settings: Pair<String, String>,
+                       strip: xendroid.compose.sessions.SessionStrip? = null) {
         val values = mapOf(*settings)
         val review = xendroid.compose.ui.advice.SessionReview(run, "4D5307E6", "Halo 3",
-            xendroid.compose.sessions.SessionAdvice.of(run, values::get, emptySet()))
+            xendroid.compose.sessions.SessionAdvice.of(
+                xendroid.compose.sessions.SessionFacts(run.copy(changedSettings = values.map { (key, value) -> "$key = $value" }), strip = strip),
+                xendroid.compose.sessions.SessionAdvice.Game(values.keys, values::get)),
+            strip = strip, before = values)
         compose.app(InputMode.TOUCH) {
             Scene {
                 xendroid.compose.ui.advice.SessionAdviceSheet(review, onDismiss = {}, apply = { emptyMap() }, undo = {})
@@ -458,8 +462,13 @@ class Ajustes2Shots {
             frameTimeHistogramMs = List(121) { ms -> when (ms) { 22 -> 90_000L; 33 -> 30_000L; 120 -> 2_000L; else -> 0L } },
             pipelineCreations = 1830, pipelineCreationMs = 6400, audioBlocks = 300_000, audioConcealedBlocks = 5_400,
             batteryMaxC = 41f, fpsLimits = listOf(60), firstFrameSeconds = 7)
-        advice(session(xendroid.compose.sessions.RunState.ENDED, 53, "exited from the menu", perf),
-            xendroid.compose.sessions.SessionAdvice.FPS_LIMIT to "60")
+        // The session's chart: a slower middle, with shaders being built early and late sound in it.
+        val strip = xendroid.compose.sessions.SessionStrip(bucketSeconds = 80,
+            fps = List(40) { if (it in 12..25) 33 else if (it % 3 == 0) 60 else 45 },
+            slow = List(40) { if (it < 4) 6 else 0 }, compileMs = List(40) { if (it < 4) 900 else 0 },
+            concealed = List(40) { if (it in 14..18) 40 else 0 })
+        advice(session(xendroid.compose.sessions.RunState.ENDED, 53, "user exit", perf),
+            xendroid.compose.sessions.SessionAdvice.FPS_LIMIT to "60", strip = strip)
         compose.screen("ajustes-2/depois-sugestoes-fim-da-sessao")
     }
     @Config(qualifiers = Phone.PORT) @Test fun adviceAfterACrash() {

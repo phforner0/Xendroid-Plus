@@ -247,6 +247,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val runPerformance = xendroid.compose.sessions.RunPerformanceAccumulator()
     /** Flight recorder of this run (C01): rare host events, flushed beside the run record. */
     private val runEvents = xendroid.compose.sessions.RunEventRecorder(clock = android.os.SystemClock::elapsedRealtime)
+    /** The run second by second (main thread only), saved with the heartbeat and at the end. */
+    private val runStrip = xendroid.compose.sessions.SessionStripRecorder()
     private var lastPresentationLabel: String? = null
     private var lastPresentCount = -1L
     private var stalledSeconds = 0
@@ -1050,7 +1052,13 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
             // Auto-rollback broken per-game overrides if the previous launch died before healthy frames.
             bootGuardRollbackNotice = withContext(Dispatchers.IO) {
-                evaluateProfileBootGuardBeforeLaunch(gameUri)
+                evaluateProfileBootGuardBeforeLaunch(gameUri).also {
+                    // Watched from here: until the guard confirms it, the game was not seen opening.
+                    if (profileBootGuard.hasActivePending) runId?.let { id ->
+                        runCatching { xendroid.compose.sessions.SessionRuns.store().opened(id, confirmed = false) }
+                            .onFailure { Log.w(TAG, "Recording the watched start failed", it) }
+                    }
+                }
             }
             if (bootCancelled) {
                 bootGuardTitleId?.let { tid ->
@@ -2860,7 +2868,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                             val settings = runCatching { session.changedSettings() }
                                                 .onFailure { Log.w(TAG, "Reading the changed settings failed", it) }.getOrNull()
                                             bootChangedSettings = settings
-                                            if (activeRun != null) runCatching { xendroid.compose.sessions.SessionRuns.store().running(activeRun, activeTitle, driver, profile, modules, settings) }
+                                            if (activeRun != null) runCatching { xendroid.compose.sessions.SessionRuns.store().running(activeRun, activeTitle, driver, profile, modules, settings, patchesKeyAtBoot(activeTitle)) }
                                                 .onFailure { Log.w(TAG, "Recording the running title failed", it) }
                                         }
                                         // C07: the vblank cap this run booted with, for comparisons; U01: the
@@ -2943,6 +2951,12 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                                 )
                                             }.onFailure { Log.w(TAG, "ProfileBootGuard sample failed", it) }
                                                 .getOrDefault(false)
+                                                .also { healthy ->
+                                                    // On disk before anything else: a crash may follow.
+                                                    if (healthy && activeRun != null) runCatching {
+                                                        xendroid.compose.sessions.SessionRuns.store().opened(activeRun)
+                                                    }.onFailure { Log.w(TAG, "Recording the healthy start failed", it) }
+                                                }
                                         }
                                         if (confirmed) {
                                             recordEvent(
@@ -2994,6 +3008,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                             null -> {}
                                         }
                                     }
+                                    // Closes this second: hitches against pipeline creation, and the strip.
+                                    runPerformance.endSecond(lastThermalStatus)?.let(runStrip::second)
                                     val audioStatsNow = session.audioRunStats()
                                     val curFps = session.averageFps()
                                     val curFrameMs = session.lastFrameTimeMs()
@@ -3049,6 +3065,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         lastRunHeartbeatMs = nowMs
                                         runPerformance.battery(xendroid.compose.sessions.SessionRuns.batteryCelsius(applicationContext))
                                         val summary = runPerformance.snapshot()
+                                        val strip = runStrip.snapshot()
                                         val driver = session.activeDriverIdentity()
                                         if (driver != null && !driverRecorded) {
                                             driverRecorded = true
@@ -3056,7 +3073,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         }
                                         lifecycleScope.launch(Dispatchers.IO) {
                                             val modules = runCatching { session.moduleHashes() }.getOrDefault(emptyList())
-                                            runCatching { xendroid.compose.sessions.SessionRuns.store().heartbeat(activeRun, summary, driver, modules) }
+                                            runCatching { xendroid.compose.sessions.SessionRuns.store().heartbeat(activeRun, summary, driver, modules, strip) }
                                         }
                                         flushRunEvents()
                                     }
@@ -3694,7 +3711,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onStart()
         foregroundState.value = true
         wakeFastTick()
-        recordEvent("lifecycle", "foreground")
+        recordEvent("lifecycle", "foreground", flush = true)
 
         EmuProcessLink.setEmuForeground(
             true
@@ -3805,7 +3822,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 xendroid.compose.sessions.SessionRuns.store().finish(id,
                     if (failure != null) xendroid.compose.sessions.RunState.FAILED else xendroid.compose.sessions.RunState.ENDED,
                     failure ?: if (isFinishing) "activity finished" else "activity destroyed by the system",
-                    runPerformance.snapshot())
+                    runPerformance.snapshot(), runStrip.snapshot())
             }.onFailure { Log.w(TAG, "Finishing the session run record failed", it) }
         }
 
@@ -5697,8 +5714,18 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         if (key !in liveBefore) liveBefore[key] = value
     }
 
+    /** Settings changed while the game runs, on the run's record: such a session answers for no test. */
+    private fun noteMenuChange(vararg keys: String) {
+        val id = runId ?: return
+        changesScope.launch {
+            runCatching { xendroid.compose.sessions.SessionRuns.store().changedInGame(id, keys.toList()) }
+                .onFailure { Log.w(TAG, "Recording a menu change failed", it) }
+        }
+    }
+
     /** Round 2: a value the menu changed, recorded for the game, and kept for it at once while "keep" is on. */
     private fun keepChange(key: String, raw: String?) {
+        noteMenuChange(key)
         val changes = inGameChanges ?: return
         val keep = autoSave.value
         changesScope.launch {
@@ -6316,6 +6343,16 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         xendroid.compose.patches.PatchPaths.patchesDir(),
     )
 
+    /** The patches this run started with, for comparing sessions; null when they could not be read. Reads files. */
+    private fun patchesKeyAtBoot(titleId: String): String? = runCatching {
+        val applied = launchArgsUsed.firstOrNull { it.startsWith("--apply_patches=") }?.substringAfter('=')
+            ?: (bootPatchesConfig ?: readPatchesConfig(titleId)).let { (game, global) -> game ?: global }
+        xendroid.compose.sessions.patchesKeyOf(if (applied == "false") emptyList() else
+            patchStore().patchesForTitle(titleId).flatMap { file ->
+                file.entries.filter { it.isEnabled }.map { "${file.fileName}|${it.index}|${it.name}" }
+            })
+    }.onFailure { Log.w(TAG, "Reading the patches of this start failed", it) }.getOrNull()
+
     private fun openPatchesOverlay() {
         if (session.booted && !session.isPaused()) {
             session.pause()
@@ -6350,6 +6387,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun toggleLivePatch(id: String) {
         val toggle = patchesState.value.requestToggle(id) ?: return
         patchesState.value = patchesState.value.started(toggle)
+        noteMenuChange(InGameChanges.APP + "patches")
         lifecycleScope.launch {
             val status = withContext(livePatchIo) {
                 runCatching { session.setLivePatchEnabled(toggle.id, toggle.enabled, persistToFile = true) }
@@ -6363,6 +6401,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun disableLiveCheats() {
         patchesState.value = patchesState.value.requestDisableAll() ?: return
+        noteMenuChange(InGameChanges.APP + "patches")
         lifecycleScope.launch {
             val count = withContext(livePatchIo) {
                 runCatching { session.disableAllLiveCheats() }.getOrDefault(Emulator.LIVE_PATCH_IO_ERROR)
@@ -6377,6 +6416,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun importPickedPatch(uri: android.net.Uri) {
         patchesOverlayOpen.value = true
         patchesState.value = patchesState.value.importStarted()
+        noteMenuChange(InGameChanges.APP + "patches")
         val titleId = patchesState.value.catalog?.titleId.orEmpty()
         lifecycleScope.launch {
             val outcome = withContext(livePatchIo) {

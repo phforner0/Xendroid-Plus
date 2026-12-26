@@ -22,7 +22,7 @@ data class ReportDevice(
 
 /**
  * One run, packaged for sharing (C06, first version): the run record and its
- * performance summary, the flight recorder, the user's compatibility results for the
+ * performance summary, the flight recorder, the session strip, the user's compatibility results for the
  * title and the device. Built only when the user asks, shown before it leaves through
  * the Android share sheet (the user picks the destination every time), never uploaded
  * by the app. Raw logs are not included: Diagnostics shares those, redacted.
@@ -35,6 +35,8 @@ data class RunReport(
     val run: SessionRun,
     val events: RunEventLog? = null,
     val compatibility: List<CompatibilityReport> = emptyList(),
+    /** The run second by second, in slices: numbers only. Null when it was not recorded. */
+    val strip: SessionStrip? = null,
 )
 
 object RunReports {
@@ -47,7 +49,7 @@ object RunReports {
      * event details, the user's notes) goes through the log redactor.
      */
     fun build(run: SessionRun, events: RunEventLog?, compatibility: List<CompatibilityReport>,
-              device: ReportDevice, now: Long): RunReport {
+              device: ReportDevice, now: Long, strip: SessionStrip? = null): RunReport {
         val format = run.gamePath.substringAfterLast('/').substringAfterLast('.', "").lowercase()
             .takeIf { it in knownFormats }
         return RunReport(
@@ -58,6 +60,7 @@ object RunReports {
                 profileXuid = null,
                 endReason = run.endReason?.let(LogRedactor::redact),
                 changedSettings = run.changedSettings?.map(LogRedactor::redact),
+                changedInGame = run.changedInGame?.map(LogRedactor::redact),
                 nativeBacktrace = run.nativeBacktrace?.let { crash ->
                     crash.copy(thread = crash.thread?.let(LogRedactor::redact), cause = crash.cause?.let(LogRedactor::redact),
                         abortMessage = crash.abortMessage?.let(LogRedactor::redact))
@@ -65,6 +68,7 @@ object RunReports {
             ),
             events = events?.copy(events = events.events.map { it.copy(detail = LogRedactor.redact(it.detail)) }),
             compatibility = compatibility.map { it.copy(note = LogRedactor.redact(it.note)) },
+            strip = strip,
         )
     }
 
@@ -76,6 +80,7 @@ object RunReports {
         add("App: ${report.device.app}")
         add("Game: Title ID ${run.titleId ?: "unknown"} · ${run.gamePath} · started from ${run.launchSource}")
         add("Run: ${describeRun(run)}")
+        run.opened?.let { add("Boot guard: " + if (it) "the game opened" else "the game was not seen opening") }
         run.nativeBacktrace?.let { crash ->
             add("Native crash: ${describeNativeCrash(crash)}")
             crash.abortMessage?.let { add("  abort: $it") }
@@ -95,6 +100,9 @@ object RunReports {
             add(if (count == 0) "Settings: all at the core's defaults" else "Settings changed from defaults: $count")
             settings.forEach { add("  $it") }
         }
+        run.changedInGame?.takeIf { it.isNotEmpty() }?.let { add("Changed in the game's menu: ${it.joinToString(", ")}") }
+        run.patchesKey?.let { add("Patches at the start: $it") }
+        report.strip?.let { add("Second by second: ${it.fps.size} slices of ${it.bucketSeconds} s (FPS, hitches, pipelines, audio, heat)") }
         add("Timeline: ${report.events?.events?.size ?: 0} events")
         add("Your compatibility results: ${report.compatibility.size}" +
             if (report.compatibility.any { it.note.isNotBlank() }) " (with your notes)" else "")

@@ -299,4 +299,125 @@ class SessionRunStoreTest {
         assertEquals(3, runs.count { it.state.final })
         assertTrue(runs.any { it.runId == open.runId })
     }
+
+    @Test fun theOpeningIsAFactOnDiskBeforeTheFirstHeartbeat() {
+        val store = store()
+        val run = store.begin("library", "/a.iso", "v", pid = 100)
+        assertNull(run.opened)                                        // nobody watches yet: not known
+        store.opened(run.runId, confirmed = false)                    // the boot guard is watching
+        store.running(run.runId, "4D5309C9")
+        assertEquals(false, store().runs().single().opened)
+        now += 12_000
+        store.opened(run.runId)
+        store.opened(run.runId, confirmed = false)                    // a fact is never taken back
+        now += 5_000                                                  // crash at 17 s, before the 30 s heartbeat
+        val dead = store().reconcile { ProcessFate(alive = false, crashed = true, reason = "native crash") }.single()
+        assertEquals(RunState.FAILED, dead.state)
+        assertNull(dead.performance)                                  // no seconds measured, and it did open
+        assertEquals(true, dead.opened)
+        assertEquals(true, store.opened(run.runId, confirmed = false)!!.opened)  // final: left as it is
+    }
+
+    @Test fun whatTheMenuChangedStaysOnTheRecord() {
+        val store = store()
+        val run = store.begin("library", "/a.iso", "v", pid = 1)
+        assertEquals(emptyList<String>(), store.runs().single().changedInGame)
+        store.changedInGame(run.runId, listOf("GPU|framerate_limit"))
+        store.changedInGame(run.runId, listOf("app:refresh_hz\n", "GPU|framerate_limit", " "))
+        assertEquals(listOf("GPU|framerate_limit", "app:refresh_hz"), store.runs().single().changedInGame)
+        val written = store.runs().single()
+        now += 1_000
+        store.changedInGame(run.runId, listOf("GPU|framerate_limit"))  // known already: not written again
+        assertEquals(written, store.runs().single())
+        store.changedInGame(run.runId, List(500) { "GPU|" + "k$it".padEnd(400, 'x') })
+        store.finish(run.runId, RunState.ENDED, "exit")
+        val kept = store.runs().single().changedInGame!!              // still read back: the record stays bounded
+        assertEquals(64, kept.size)
+        assertTrue(kept.all { it.length <= 120 })
+    }
+
+    @Test fun thePatchesOnAtTheStartAreAKeyThatIgnoresTheirOrder() {
+        val fps = "4D5309C9 - Forza.patch.toml|0|60 FPS"
+        val blur = "4D5309C9 - Forza.patch.toml|3|No blur"
+        assertEquals(patchesKeyOf(listOf(fps, blur)), patchesKeyOf(listOf(blur, fps)))
+        assertNotEquals(patchesKeyOf(listOf(fps)), patchesKeyOf(listOf(fps, blur)))
+        assertNotEquals(patchesKeyOf(emptyList()), patchesKeyOf(listOf(fps)))
+        assertTrue(patchesKeyOf(emptyList()).matches(Regex("[0-9a-f]{8}")))
+        val store = store()
+        val run = store.begin("library", "/a.iso", "v", pid = 1)
+        store.running(run.runId, "4D5309C9", patchesKey = "not a key")
+        assertNull(store.runs().single().patchesKey)
+        store.running(run.runId, "4D5309C9", patchesKey = patchesKeyOf(listOf(fps)))
+        store.running(run.runId, "4D5309C9", patchesKey = patchesKeyOf(emptyList()))   // the first one is the start's
+        assertEquals(patchesKeyOf(listOf(fps)), store.runs().single().patchesKey)
+    }
+
+    @Test fun recordsOfEarlierVersionsAreStillRead() {
+        // As 0.5.6 and 0.6.0 wrote them.
+        folder.root.resolve("0f8fad5b-d9cb-469f-a165-70867728950e.json").writeText(
+            """{"version":1,"runId":"0f8fad5b-d9cb-469f-a165-70867728950e","state":"ENDED","launchSource":"library",""" +
+            """"gamePath":"/a.iso","buildVersion":"0.5.6","pid":7,"startedAt":1000,"titleId":"4D5309C9","runningAt":2000,""" +
+            """"lastSeenAt":62000,"endedAt":62000,"endReason":"user exit","driver":null,""" +
+            """"performance":{"version":1,"fpsHistogram":[0,2],"idleSeconds":3,"audioBackend":"AAudio","audioBlocks":9,"audioConcealedBlocks":1}}""")
+        folder.root.resolve("1f8fad5b-d9cb-469f-a165-70867728950e.json").writeText(
+            """{"version":1,"runId":"1f8fad5b-d9cb-469f-a165-70867728950e","state":"RUNNING","launchSource":"library",""" +
+            """"gamePath":"/a.iso","buildVersion":"0.6.0","pid":8,"startedAt":90000,"titleId":"4D5309C9","runningAt":91000,""" +
+            """"lastSeenAt":95000,"moduleHashes":["0000A1B2C3D4E5F6"],"changedSettings":[],"nativeBacktrace":null}""")
+        val store = store()
+        val (newer, older) = store.runs()
+        for (run in listOf(newer, older)) {
+            assertNull(run.opened)
+            assertNull(run.changedInGame)
+            assertNull(run.patchesKey)
+            assertNull(store.strip(run.runId))
+        }
+        assertEquals(1L, older.performance!!.audioConcealedBlocks)
+        assertNull(older.performance!!.audioConcealedAfterStart)
+        assertNull(older.performance!!.slowFrames)
+        assertNull(store.reconcile { ProcessFate(alive = false) }.single().opened)   // still not known once closed
+    }
+
+    @Test fun theStripIsKeptBesideItsRunAndGoesWithIt() {
+        val store = SessionRunStore(folder.root, clock = { now }, maxRecords = 1)
+        val run = store.begin("library", "/a.iso", "v", pid = 1)
+        store.heartbeat(run.runId, strip = SessionStrip())            // nothing recorded yet: no file
+        assertFalse(folder.root.resolve("${run.runId}.strip").exists())
+        fun strip(vararg fps: Int) = SessionStripRecorder().apply { fps.forEach { second(StripSecond(fps = it)) } }.snapshot()
+        store.heartbeat(run.runId, strip = strip(30))
+        assertEquals(listOf(30), store.strip(run.runId)!!.fps)
+        store.heartbeat(run.runId)                                    // one without it takes nothing away
+        store.finish(run.runId, RunState.ENDED, "exit", strip = strip(60, 60))
+        store.heartbeat(run.runId, strip = strip(10))                 // a late write after the end changes nothing
+        assertEquals(listOf(60), store.strip(run.runId)!!.fps)
+        assertEquals(1, store.runs().size)                            // not mistaken for a record
+        now += 1_000
+        val next = store.begin("library", "/b.iso", "v", pid = 2)
+        store.finish(next.runId, RunState.ENDED, "exit")
+        assertNotNull(store.strip(run.runId))
+        now += 1_000
+        store.begin("library", "/c.iso", "v", pid = 3)                // prunes the oldest
+        assertFalse(folder.root.resolve("${run.runId}.strip").exists())
+        store.heartbeat(run.runId, strip = strip(30))                 // its record is gone
+        assertFalse(folder.root.resolve("${run.runId}.strip").exists())
+    }
+
+    @Test fun aDamagedOrHugeStripIsIgnored() {
+        val store = store()
+        val run = store.begin("library", "/a.iso", "v", pid = 1)
+        val file = folder.root.resolve("${run.runId}.strip")
+        fun reads(text: String): SessionStrip? { file.writeText(text); return store.strip(run.runId) }
+        val good = """{"version":1,"bucketSeconds":10,"fps":[30,-1],"low":[20,-1],"slow":[1,0],"compileMs":[0,0],""" +
+            """"concealed":[0,0],"batteryDeciC":[380,-1],"thermal":[0,1]}"""
+        assertEquals(listOf(380, -1), reads(good)!!.batteryDeciC)
+        assertNull(reads(good.dropLast(20)))                          // cut short
+        assertNull(reads(good + " ".repeat(64 * 1024)))               // over the limit, not even parsed
+        assertNull(reads(good.replace("[1,0]", "[1,0,3]")))           // the slices do not line up
+        assertNull(reads(good.replace("\"bucketSeconds\":10", "\"bucketSeconds\":0")))
+        assertNull(reads("""{"version":1}"""))
+        // From another version: what it does not carry was not measured, what it adds is skipped.
+        val other = reads("""{"version":2,"fps":[30,31],"low":[20,21],"gpu":[1,2]}""")!!
+        assertEquals(listOf(30, 31), other.fps)
+        assertEquals(listOf(-1, -1), other.thermal)
+        assertEquals(listOf(-1, -1), other.slow)
+    }
 }

@@ -68,8 +68,22 @@ data class RunPerformance(
     val fpsLimits: List<Int> = emptyList(),
     val displayHz: List<Int> = emptyList(),
     val guestRefreshCap: Boolean? = null,
+    /** Hitches joined, second by second, with pipeline creation. All three count only the active
+     *  seconds after the first [SLOW_AFTER_SECONDS] ([settledSeconds] of them): frames of
+     *  [SLOW_FRAME_MS] or longer, how many of those fell in a second that spent
+     *  [COMPILING_SECOND_MS] or more creating pipelines, and how many such seconds there were.
+     *  Null when not measured: an older record, a shorter run, a core that did not answer. */
+    val slowFrames: Long? = null,
+    val slowFramesCompiling: Long? = null,
+    val compilingSeconds: Int? = null,
+    /** [audioBlocks] and [audioConcealedBlocks] after the first [AUDIO_AFTER_SECONDS] active
+     *  seconds, so a game's start does not weigh on them; null when not measured. */
+    val audioBlocksAfterStart: Long? = null,
+    val audioConcealedAfterStart: Long? = null,
 ) {
     val sampledSeconds: Int get() = fpsHistogram.sum()
+    /** The active seconds [slowFrames], [slowFramesCompiling] and [compilingSeconds] are about. */
+    val settledSeconds: Int get() = (sampledSeconds - SLOW_AFTER_SECONDS).coerceAtLeast(0)
     val frames: Long get() = frameTimeHistogramMs.sum()
     val timedGenerations: Long get() = generationGpuHistogram.sum()
 
@@ -134,6 +148,11 @@ data class RunPerformance(
         const val GENERATION_GPU_BUCKET_MS = 0.25
         const val GENERATION_GPU_OPEN_BUCKET = 64
         const val GENERATION_GPU_OPEN_MS = 16.0
+        /** A hitch: a guest frame that took at least this long. */
+        const val SLOW_FRAME_MS = 50
+        const val SLOW_AFTER_SECONDS = 60
+        const val COMPILING_SECOND_MS = 100L
+        const val AUDIO_AFTER_SECONDS = 30
     }
 }
 
@@ -240,7 +259,7 @@ fun describeFrameTimes(perf: RunPerformance): String? {
     return "99th percentile ${bound(p99)}, 99.9th ${bound(p999)} (${perf.frames} frames)"
 }
 
-/** Collects [RunPerformance] in the host process; one [sample] call per second. Not thread-safe. */
+/** Collects [RunPerformance] in the host process; one [sample] call per second, closed by [endSecond]. Not thread-safe. */
 class RunPerformanceAccumulator(private val maxFps: Int = 240) {
     private val histogram = IntArray(maxFps + 1)
     private var idle = 0
@@ -267,6 +286,18 @@ class RunPerformanceAccumulator(private val maxFps: Int = 240) {
     private val fpsLimits = LinkedHashSet<Int>()
     private val displayHz = LinkedHashSet<Int>()
     private var guestRefreshCap: Boolean? = null
+    /** Active seconds so far, and the one [sample] opened for [endSecond] ([secondFps] null: idle). */
+    private var active = 0
+    private var secondOpen = false
+    private var secondFps: Int? = null
+    private var secondBattery: Float? = null
+    private var lastSlow: Long? = null
+    private var lastCompileNs: Long? = null
+    private var lastConcealed: Long? = null
+    private var slowFrames: Long? = null
+    private var slowFramesCompiling: Long? = null
+    private var compilingSeconds: Int? = null
+    private var audioAfterStart: LongArray? = null
 
     /** The guest vblank cap the run booted with (C07). */
     fun guestRefreshCap(capped: Boolean) { guestRefreshCap = capped }
@@ -352,11 +383,16 @@ class RunPerformanceAccumulator(private val maxFps: Int = 240) {
         val presentDelta = (presentCount - previousPresents).coerceAtLeast(0)
         val generatedDelta = (generatedCount - previousGenerated).coerceAtLeast(0)
         val newFrames = if (guestFrames != null && previousFrames != null) guestFrames - previousFrames > 0 else presentDelta > 0
+        secondOpen = true
+        secondFps = null
         if (!running || !newFrames || !guestFps.isFinite()) {
             idle++
             return
         }
-        histogram[guestFps.roundToInt().coerceIn(0, maxFps)]++
+        val fps = guestFps.roundToInt().coerceIn(0, maxFps)
+        histogram[fps]++
+        active++
+        secondFps = fps
         // The pacing of counted seconds only: a limit changed in the menu while paused is
         // recorded once it applies.
         if (fpsLimit != null && fpsLimit >= 0 && fpsLimits.size < MAX_PACING_VALUES) fpsLimits += fpsLimit
@@ -368,11 +404,59 @@ class RunPerformanceAccumulator(private val maxFps: Int = 240) {
         if (frameGenerationActive) fgSeconds++
     }
 
+    /**
+     * Closes the second [sample] opened, once this second's [frameTimes], [compiles] and [audio]
+     * are in: joins its hitches with its pipeline creation and returns it for the session strip.
+     * Null for the first call, which only sets the counters. [thermal]: the phone's thermal status.
+     */
+    fun endSecond(thermal: Int? = null): StripSecond? {
+        val slowTotal = frameLatest?.let { counts ->
+            var sum = 0L
+            for (ms in RunPerformance.SLOW_FRAME_MS until counts.size) sum += counts[ms]
+            sum
+        }
+        val compileTotal = compileLatest?.get(1)
+        val concealedTotal = audioLatest?.takeIf { it[0] != 0L }?.get(2)
+        val slow = growth(slowTotal, lastSlow)
+        val compileNs = growth(compileTotal, lastCompileNs)
+        val concealed = growth(concealedTotal, lastConcealed)
+        lastSlow = slowTotal
+        lastCompileNs = compileTotal
+        lastConcealed = concealedTotal
+        if (active <= RunPerformance.AUDIO_AFTER_SECONDS) audioAfterStart = audioLatest
+        if (!secondOpen) return null
+        secondOpen = false
+        val fps = secondFps
+        if (fps != null && active > RunPerformance.SLOW_AFTER_SECONDS) {
+            val compiling = compileNs?.let { it >= RunPerformance.COMPILING_SECOND_MS * 1_000_000 }
+            if (slow != null) slowFrames = (slowFrames ?: 0) + slow
+            if (compiling != null) compilingSeconds = (compilingSeconds ?: 0) + if (compiling) 1 else 0
+            if (slow != null && compiling != null) slowFramesCompiling = (slowFramesCompiling ?: 0) + if (compiling) slow else 0
+        }
+        val battery = secondBattery
+        secondBattery = null
+        return StripSecond(fps, slow?.toIntHeld(), compileNs?.let { it / 1_000_000 }?.toIntHeld(), concealed?.toIntHeld(),
+            battery?.let { (it * 10).roundToInt() }, thermal?.takeIf { it >= 0 })
+    }
+
+    private fun growth(now: Long?, before: Long?): Long? =
+        if (now == null || before == null) null else (now - before).coerceAtLeast(0)
+
+    private fun Long.toIntHeld(): Int = coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+
+    private fun audioAfterStart(index: Int): Long? {
+        val latest = audioLatest ?: return null
+        val start = audioAfterStart ?: return null
+        if (latest[0] == 0L || active <= RunPerformance.AUDIO_AFTER_SECONDS) return null
+        return (latest[index] - start[index]).coerceAtLeast(0)
+    }
+
     fun battery(celsius: Float?) {
         if (celsius == null || !celsius.isFinite()) return
         if (batteryStart == null) batteryStart = celsius
         batteryMax = maxOf(batteryMax ?: celsius, celsius)
         batteryEnd = celsius
+        secondBattery = celsius
     }
 
     fun snapshot(): RunPerformance {
@@ -413,6 +497,11 @@ class RunPerformanceAccumulator(private val maxFps: Int = 240) {
         fpsLimits = fpsLimits.toList(),
         displayHz = displayHz.toList(),
         guestRefreshCap = guestRefreshCap,
+        slowFrames = slowFrames,
+        slowFramesCompiling = slowFramesCompiling,
+        compilingSeconds = compilingSeconds,
+        audioBlocksAfterStart = audioAfterStart(1),
+        audioConcealedAfterStart = audioAfterStart(2),
     )
 
     private fun compileDelta(index: Int): Long? {

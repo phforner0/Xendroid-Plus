@@ -1,37 +1,116 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- End-of-session suggestions (round 2) -->
+    <!-- End-of-session suggestions: the sheet "How did <game> go" -->
     <string name="adv_title">How did %1$s go</string>
     <string name="adv_fps">%1$d FPS (low %2$d)</string>
+
+    <!-- How the session ended -->
     <string name="adv_ended">ended normally</string>
-    <string name="adv_failed">failed: %1$s</string>
-    <string name="adv_interrupted">interrupted: %1$s</string>
+    <string name="adv_end_cancelled">closed while opening</string>
+    <string name="adv_end_crash">the game closed by itself</string>
+    <string name="adv_end_frozen">it stopped responding</string>
+    <string name="adv_end_gpu">the GPU stopped responding</string>
+    <string name="adv_end_file">the game file did not open</string>
+    <string name="adv_end_memory">closed to free memory</string>
+    <string name="adv_end_outside">closed from outside</string>
+    <string name="adv_end_failed">ended with an error</string>
+    <string name="adv_end_unknown">interrupted</string>
+
+    <!-- A finding -->
+    <string name="adv_sure_proven">Proven</string>
+    <string name="adv_sure_likely">Likely</string>
+    <string name="adv_sure_possible">Possible</string>
+    <string name="adv_sure_unknown">Can\'t tell</string>
+    <string name="adv_against">Against it: %1$s</string>
+    <string name="adv_change">%1$s: %2$s → %3$s, only in this game</string>
+    <string name="adv_change_more">Settings that also go back: %1$d.</string>
+    <string name="adv_label_scale">Resolution scale</string>
+    <string name="adv_value_global">global setting</string>
+    <string name="adv_value_system_driver">phone\'s own</string>
+    <string name="adv_value_auto">automatic</string>
     <string name="adv_apply">Apply to this game</string>
     <string name="adv_applied">Applied to this game</string>
+    <string name="adv_not_now">Not now</string>
+    <string name="adv_save_failed">Could not save the change.</string>
+
+    <!-- The rest of the sheet -->
+    <string name="adv_more">Other findings (%1$d)</string>
+    <string name="adv_q_report">Prepare a report</string>
+    <string name="adv_less_often">Show less often</string>
     <string name="adv_mute_here">Not for this game</string>
     <string name="adv_mute_rule">Never suggest this</string>
     <string name="adv_quiet">Not until the app opens again</string>
     <string name="adv_mute_game">No suggestions for this game</string>
     <string name="adv_never">Never show</string>
     <string name="adv_settings_hint">When they show: Settings → Interface → Suggestions after a session.</string>
-    <string name="adv_t_system_driver">Try the phone\'s own driver</string>
-    <string name="adv_r_system_driver">The game closed with a native crash on %1$s. The phone\'s own driver is slower, but steadier.</string>
-    <string name="adv_t_reset_game">Back to the global settings</string>
-    <string name="adv_r_reset_game">It did not open, and it has %1$s settings of its own. Without them it uses the global ones.</string>
-    <string name="adv_t_pipelines">Create pipelines on more threads</string>
-    <string name="adv_r_pipelines">Stutters: 99%% of the frames under %1$s ms, with %2$s pipelines created. The pipeline cache also helps more in the next sessions.</string>
+
+    <!-- The session\'s chart -->
+    <string name="adv_strip">FPS over the session</string>
+    <string name="adv_strip_say">FPS over the session, from %1$d to %2$d</string>
+    <string name="adv_strip_shaders">stutters while shaders were built</string>
+    <string name="adv_strip_sound">late sound</string>
+    <string name="adv_strip_heat">hot phone</string>
+
+    <!-- Titles -->
+    <string name="adv_t_system_driver">Test the phone\'s own driver</string>
+    <string name="adv_t_reset_game">Test without this game\'s settings</string>
+    <string name="adv_t_reset_profile">Undo the recommended profile</string>
+    <string name="adv_t_not_opened">The game did not open</string>
+    <string name="adv_t_pipelines">Shaders were being built</string>
     <string name="adv_t_scale">Resolution scale 1x</string>
-    <string name="adv_r_scale">A median of %1$s FPS for a limit of %2$s, at %3$s scale. At 1x the GPU draws a quarter of the pixels.</string>
     <string name="adv_t_steady">A steady 30 FPS</string>
-    <string name="adv_r_steady">It swung between 30 and 60: a median of %1$s FPS, %2$s in the slowest 5%% of the seconds. A limit of 30 keeps an even pace.</string>
     <string name="adv_t_audio">A deeper audio buffer</string>
-    <string name="adv_r_audio">%1$s%% of the audio blocks came late and were filled in (the crackle).</string>
+    <string name="adv_t_audio_slow">The sound broke up</string>
     <string name="adv_t_heat">A lower FPS limit</string>
-    <string name="adv_r_heat">The battery reached %1$s °C. At 30 FPS the phone stays cooler.</string>
+    <string name="adv_t_hot">The phone got hot</string>
+    <string name="adv_t_memory">The phone ran out of memory</string>
+    <string name="adv_t_killed">The game was closed from outside</string>
+    <string name="adv_t_crash">The game closed by itself</string>
+
+    <!-- Proofs -->
+    <string name="adv_r_driver_crash">The game closed inside the GPU driver, %1$s.</string>
+    <string name="adv_r_driver_crash_unnamed">The game closed inside the installed GPU driver.</string>
+    <string name="adv_r_driver_lost">The GPU stopped responding while using %1$s.</string>
+    <string name="adv_r_driver_lost_unnamed">The GPU stopped responding while using the installed driver.</string>
+    <string name="adv_r_crash_unknown">It closed and the phone did not say where. Its own driver is a way to find out.</string>
+    <string name="adv_r_reset_game">It did not open. Settings of its own: %1$s. They may not be the cause.</string>
+    <string name="adv_r_reset_profile">It did not open, and a recommended profile is on. It may not be the cause.</string>
+    <string name="adv_r_guard">The next start goes back to the last settings that worked.</string>
+    <string name="adv_r_guard_clears">The next start removes this game\'s settings.</string>
+    <string name="adv_r_memory">Android closed the game to free memory.</string>
+    <string name="adv_r_memory_scale">%1$s uses more memory than 1x.</string>
+    <string name="adv_r_memory_apps">Closing other apps before playing frees memory.</string>
+    <string name="adv_r_killed">The game was closed from outside, and this phone does not say by whom.</string>
+    <string name="adv_r_crash_app">It closed inside the emulator. No known setting fixes that.</string>
+    <string name="adv_r_crash_game">It closed inside the game\'s own code. No known setting fixes that.</string>
+    <string name="adv_r_crash_frozen">It stopped responding. No known setting fixes that.</string>
+    <string name="adv_r_scale">A median of %1$s FPS; this game has reached %2$s. It ran at %3$s.</string>
+    <string name="adv_r_scale_ran">A median of %1$s FPS, at %2$s.</string>
+    <string name="adv_r_scale_pixels">At 1x the GPU draws %1$s of the pixels.</string>
+    <string name="adv_r_steady">It did not hold a pace: a median of %1$s FPS, %2$s at its slowest.</string>
+    <string name="adv_r_pipelines">%1$s of %2$s stutters came while shaders were being built.</string>
+    <string name="adv_r_pipelines_next">They are kept for the next sessions. There is nothing to change.</string>
+    <string name="adv_r_pipelines_sync">This game waits for each shader. In the background, it does not wait.</string>
+    <string name="adv_r_pipelines_threads">Threads building shaders: %1$s. The default is %2$s.</string>
+    <string name="adv_r_audio">%1$s%% of the sound came late, with the game at normal speed.</string>
+    <string name="adv_r_audio_slow">The sound broke up when the game slowed down. The slowdown comes first.</string>
+    <string name="adv_r_heat_limit">The phone hit its heat limit, and the game went from %1$s to %2$s FPS.</string>
+    <string name="adv_r_heat">The battery reached %1$s °C, and the game went from %2$s to %3$s FPS.</string>
+
+    <!-- What weighs against: each follows "Against it: " -->
+    <string name="adv_r_driver_slower">the phone\'s own driver may run it slower.</string>
+    <string name="adv_a_driver_clean">it ran %1$s min on this driver without closing.</string>
+    <string name="adv_a_cpu">the CPU may be what is slow.</string>
+    <string name="adv_a_slow_motion">some games run in slow motion at 30. If so, undo it.</string>
+    <string name="adv_a_pop_in">objects may show up a moment late in a new scene.</string>
+    <string name="adv_a_bluetooth">bluetooth sound can break up on its own.</string>
+    <string name="adv_a_scene">a heavier scene would look the same.</string>
+    <string name="adv_a_charging">charging while playing also heats the battery.</string>
+
+    <!-- Settings → Interface -->
     <string name="adv_option">Suggestions after a session</string>
     <string name="adv_option_sub">What to change, from the session’s log and numbers, when there is something to do.</string>
     <string name="adv_mode_always">Always</string>
     <string name="adv_mode_errors">After errors</string>
     <string name="adv_mode_never">Never</string>
-    <string name="adv_r_heat_limit">The phone reached its heat limit and slowed the game down. At 30 FPS it stays cooler.</string>
 </resources>

@@ -119,6 +119,10 @@ class RunPerformanceTest {
         assertEquals(2, old.sampledSeconds)
         assertNull(old.audioBlocks)
         assertNull(old.pipelineCreations)
+        assertNull(old.slowFrames)
+        assertNull(old.slowFramesCompiling)
+        assertNull(old.compilingSeconds)
+        assertNull(old.audioBlocksAfterStart)
     }
 
     @Test fun pipelineCreationsAreThisRunsDeltas() {
@@ -255,5 +259,91 @@ class RunPerformanceTest {
         assertEquals(36.2f, perf.batteryEndC)
         assertNull(perf.fpsPercentile(0.5))
         assertNull(perf.presentRate)
+    }
+
+    /** The host's one-second loop over the core's cumulative counters. */
+    private class Seconds(val acc: RunPerformanceAccumulator = RunPerformanceAccumulator()) {
+        private val frames = LongArray(251)
+        private var presents = 0L
+        private var compileNs = 0L
+        private val audio = longArrayOf(1, 0, 0, 0)
+
+        init { play(1) }          // the first read is the run's baseline
+
+        fun play(seconds: Int, slow: Int = 0, compileMs: Long = 0, concealed: Int = 0, running: Boolean = true,
+                 fps: Int = 30, thermal: Int? = null): StripSecond? {
+            var last: StripSecond? = null
+            repeat(seconds) {
+                if (running) { frames[33] += (fps - slow).toLong(); frames[80] += slow.toLong(); presents += fps }
+                compileNs += compileMs * 1_000_000
+                if (running) { audio[1] += 187L; audio[2] += concealed.toLong() }
+                acc.sample(running, fps.toDouble(), presents, 0, false, guestFrames = frames.sum())
+                acc.frameTimes(frames)
+                acc.compiles(longArrayOf(0, compileNs))
+                acc.audio(audio)
+                last = acc.endSecond(thermal)
+            }
+            return last
+        }
+    }
+
+    @Test fun slowFramesAreJoinedToCompilingSeconds() {
+        val run = Seconds()
+        run.play(60, slow = 5, compileMs = 900)                       // the start: loading and warm-up do not count
+        assertNull(run.acc.snapshot().slowFrames)                     // nothing measured yet, not zero
+        run.play(100)
+        run.play(4, slow = 3, compileMs = 100)                        // hitches while pipelines are created
+        run.play(1, slow = 2, compileMs = 99)                         // just under: another cause
+        run.play(5, slow = 1)
+        run.play(2, compileMs = 400)                                  // pipelines that delayed no frame
+        run.play(3, slow = 0, compileMs = 500, running = false)       // paused: no part of it
+        val perf = run.acc.snapshot()
+        assertEquals(112, perf.settledSeconds)
+        assertEquals(19L, perf.slowFrames)
+        assertEquals(12L, perf.slowFramesCompiling)
+        assertEquals(6, perf.compilingSeconds)
+    }
+
+    @Test fun hitchesNobodyMeasuredAreAbsentNotZero() {
+        val acc = RunPerformanceAccumulator()
+        repeat(100) { second ->                                       // the core answers no histogram and no compile time
+            acc.sample(true, 30.0, second * 30L, 0, false)
+            acc.endSecond()
+        }
+        val perf = acc.snapshot()
+        assertEquals(99, perf.sampledSeconds)
+        assertNull(perf.slowFrames)
+        assertNull(perf.slowFramesCompiling)
+        assertNull(perf.compilingSeconds)
+        assertNull(perf.audioBlocksAfterStart)
+        assertNull(perf.audioConcealedAfterStart)
+        val quiet = Seconds().apply { play(61) }.acc.snapshot()       // measured, and there was none
+        assertEquals(0L, quiet.slowFrames)
+        assertEquals(0L, quiet.slowFramesCompiling)
+        assertEquals(0, quiet.compilingSeconds)
+    }
+
+    @Test fun audioLostWhileTheGameStartsIsCountedApart() {
+        val run = Seconds()
+        run.play(30, concealed = 40)
+        assertNull(run.acc.snapshot().audioBlocksAfterStart)
+        run.play(5, running = false)
+        run.play(100, concealed = 1)
+        val perf = run.acc.snapshot()
+        assertEquals(1_300L, perf.audioConcealedBlocks)               // the whole run, as before
+        assertEquals(18_700L, perf.audioBlocksAfterStart)
+        assertEquals(100L, perf.audioConcealedAfterStart)
+    }
+
+    @Test fun eachSecondIsHandedOnForTheStrip() {
+        val acc = RunPerformanceAccumulator()
+        acc.sample(true, 30.0, 0, 0, false)
+        assertNull(acc.endSecond())                                   // the baseline is not a second of the run
+        val run = Seconds()
+        run.acc.battery(38.46f)
+        assertEquals(StripSecond(fps = 24, slow = 2, compileMs = 130, concealed = 7, batteryDeciC = 385, thermal = 3),
+            run.play(1, slow = 2, compileMs = 130, concealed = 7, fps = 24, thermal = 3))
+        // Paused, the temperature not read again and no thermal status yet.
+        assertEquals(StripSecond(fps = null, slow = 0, compileMs = 0, concealed = 0), run.play(1, running = false, thermal = -1))
     }
 }

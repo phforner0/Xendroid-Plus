@@ -1,115 +1,423 @@
 package xendroid.compose.sessions
 
+import java.util.Locale
+
 /**
- * Round 2: what a finished session suggests changing, from what the app records of it (how it
- * ended, its numbers, the driver it ran on) and the game's settings. Each suggestion carries the
- * numbers behind it and the values it would write for the game, so it can be applied right
- * there. Pure: the JVM tests hold every rule.
+ * Round 2: what a finished session suggests, from what it recorded of itself ([SessionFacts])
+ * and what the game has now ([Game]). A [Finding] carries its proof, what weighs against it and
+ * the values it would write for the game; with none, it only explains. What was not measured
+ * says nothing. Pure: the JVM tests hold every rule, and calibration/ holds them all together.
  */
 object SessionAdvice {
     enum class Rule(val id: String, val error: Boolean) {
-        /** A native crash on a custom driver: try the phone's own. */
+        /** A crash, or a lost GPU, on an installed driver: try the phone's own. */
         SYSTEM_DRIVER("system-driver", true),
-        /** It failed to open with values of its own: back to the global ones. */
+        /** It did not open, with values of its own: without them. */
         RESET_GAME("reset-game", true),
-        /** Stutters while many pipelines were made: make them on more threads. */
+        /** Most hitches came while pipelines were being created. */
         PIPELINES("pipelines", false),
-        /** Well under its FPS limit at a resolution scale above 1x: 1x. */
+        /** Under the game's own pace at a resolution scale above 1x: 1x. */
         SCALE_DOWN("scale-1x", false),
-        /** Swinging between 30 and 60 under a 60 limit: a steady 30. */
+        /** A 60 FPS game that does not hold it: a steady 30. */
         STEADY_30("fps-30", false),
-        /** Audio filled in for late blocks: a deeper buffer. */
+        /** Audio late with the game at its normal pace: a deeper buffer. */
         AUDIO_BUFFER("audio-buffer", false),
-        /** Hot: a lower FPS limit. */
+        /** The game slowed down as the phone got hot. */
         HEAT("heat", false),
+        /** Closed from outside while on screen: for memory, or by nobody knows whom. */
+        MEMORY("memory", true),
+        /** It fell inside the emulator or the game's code: where is known, a setting is not. */
+        CRASH("crash", true),
     }
 
-    /** One suggestion: [values] go to the game's config (null: back to the global value); [numbers] fill its reason. */
-    data class Advice(val rule: Rule, val values: Map<String, String?>, val numbers: List<String> = emptyList())
+    /** What the boot guard does the next time the game opens. */
+    enum class Guard {
+        /** Nothing. */
+        IDLE,
+        /** Puts back the last values the game opened with. */
+        LAST_GOOD,
+        /** Takes the game's own values out: none ever opened. */
+        CLEARS,
+        /** Nothing: these very values opened before. */
+        OPENED_BEFORE,
+    }
+
+    /** The game as it is now, besides its session. */
+    data class Game(
+        /** Settings it has values of its own for. */
+        val own: Set<String> = emptySet(),
+        /** What the next session would run with; null = not known. */
+        val saved: (String) -> String? = { null },
+        val guard: Guard = Guard.IDLE,
+        val tried: List<Tried> = emptyList(),
+        /** What undoing the recommended profile applied to the game would write; empty = none applied. */
+        val profileUndo: Map<String, String?> = emptyMap(),
+    )
 
     const val DRIVER = "Vulkan|vulkan_lib_path"
     const val PIPELINE_THREADS = "Vulkan|vulkan_pipeline_creation_threads"
+    const val ASYNC_SHADERS = "GPU|async_shader_compilation"
     const val FPS_LIMIT = "GPU|framerate_limit"
     const val SCALE_X = "GPU|draw_resolution_scale_x"
     const val SCALE_Y = "GPU|draw_resolution_scale_y"
     const val AUDIO_BURSTS = "APU|apu_aaudio_buffer_bursts"
 
-    private const val MAX_PIPELINE_THREADS = 5
-    private const val MAX_AUDIO_BURSTS = 8
+    private val LIMIT_30 = mapOf<String, String?>(FPS_LIMIT to "30")
+    private val SCALE_1X = mapOf<String, String?>(SCALE_X to "1", SCALE_Y to "1")
+
+    /** How the host records a game file it could not open: no setting causes that. */
+    private const val FILE_FAILED = "The emulator could not open the game's file"
+    private const val CANCELLED = "cancelled while starting"
+    /** Waited this long before giving up: it was not opening. */
+    private const val GAVE_UP_MS = 30_000L
+
+    /** Seconds played before the numbers say something of the game: its start is loading and menus. */
+    private const val MIN_SECONDS = 300
+    /** Slow: under this much of the pace there was to reach, or of what the game did just before. */
+    private const val SLOW = 0.8
+    private const val SLOWED = 0.85
     const val HOT_BATTERY_C = 45f
-
-    /** Worth a look: a session that failed (to open or later), or one that ran over a minute. */
-    fun worthALook(run: SessionRun): Boolean = run.state == RunState.FAILED || (run.playedMs ?: 0L) >= 60_000L
-
     /** Thermal statuses at which the phone slows down (PowerManager: severe and above). */
-    private val AT_THE_LIMIT = setOf("severe", "critical", "emergency", "shutdown")
+    private const val THERMAL_SEVERE = 3
+    private val AT_THE_LIMIT = (THERMAL_SEVERE..6).map(::thermalStatusName).toSet()
+    /** Compared around the heat: up to five minutes on each side, two at least. */
+    private const val HEAT_SECONDS = 300
+    private const val HEAT_MIN_SECONDS = 120
+    private const val MAX_AUDIO_BURSTS = 8
+    private const val MIN_HITCHES = 20L
+    /** Threads creating pipelines the settings screens start with. */
+    private const val PIPELINE_THREADS_DEFAULT = 4
+    private const val CLEAN_MS = 3_600_000L
+
+    /** Worth a look: a session that failed, did not open or was closed from outside, or one that ran over a minute. */
+    fun worthALook(facts: SessionFacts): Boolean = facts.run.state == RunState.FAILED || didNotOpen(facts.run) ||
+        (facts.outsideKill != null && facts.inBackground != true) || (facts.run.playedMs ?: 0L) >= 60_000L
 
     /**
-     * What [run] suggests, errors first, at most [max]. [setting] answers a key's value as the
-     * game ran it next time (its own or the global one); [gameOwn], the keys the game has values
-     * of; [events], the run's flight recorder (the phone's heat warnings are there).
+     * The guard was watching and never saw the game draw, and it failed or the player gave up
+     * waiting. Never guessed from the seconds measured; a file that did not open is not this.
      */
-    fun of(run: SessionRun, setting: (String) -> String?, gameOwn: Set<String>, max: Int = 3, events: RunEventLog? = null): List<Advice> {
-        val out = mutableListOf<Advice>()
-        val failed = run.state == RunState.FAILED
-        val crashed = failed && (run.nativeBacktrace != null || run.endReason.orEmpty().contains("native crash", ignoreCase = true))
-        val driver = setting(DRIVER).orEmpty()
-        if (crashed && driver.isNotBlank()) {
-            out += Advice(Rule.SYSTEM_DRIVER, mapOf(DRIVER to ""), listOf(run.driver?.label ?: java.io.File(driver).parentFile?.name ?: driver))
-        }
-        val neverDrew = run.performance?.firstFrameSeconds == null && (run.performance?.sampledSeconds ?: 0) == 0
-        if (failed && neverDrew && gameOwn.isNotEmpty()) {
-            out += Advice(Rule.RESET_GAME, gameOwn.associateWith { null }, listOf(gameOwn.size.toString()))
-        }
-        val p = run.performance?.takeIf { it.sampledSeconds > 0 }
-        if (p != null) {
-            val median = p.fpsPercentile(0.5)
-            val low = p.fpsPercentile(0.05)
-            val p99 = p.frameTimeUpperMs(0.99)
-            val limit = (setting(FPS_LIMIT)?.toIntOrNull() ?: p.fpsLimits.lastOrNull() ?: 0)
-            val pipelines = p.pipelineCreations ?: 0
-            val threads = setting(PIPELINE_THREADS)?.toIntOrNull() ?: 4
-            if (pipelines >= 500 && p99 != null && p99 >= 50 && threads < MAX_PIPELINE_THREADS) {
-                out += Advice(Rule.PIPELINES, mapOf(PIPELINE_THREADS to MAX_PIPELINE_THREADS.toString()), listOf(p99.toString(), pipelines.toString()))
-            }
-            val scale = maxOf(setting(SCALE_X)?.toIntOrNull() ?: 1, setting(SCALE_Y)?.toIntOrNull() ?: 1)
-            val slow = median != null && limit > 0 && median < limit * 0.8
-            if (slow && scale > 1) {
-                out += Advice(Rule.SCALE_DOWN, mapOf(SCALE_X to "1", SCALE_Y to "1"), listOf(median.toString(), limit.toString(), "${scale}x"))
-            } else if (limit == 60 && median != null && low != null && median in 34..52 && low < 40) {
-                out += Advice(Rule.STEADY_30, mapOf(FPS_LIMIT to "30"), listOf(median.toString(), low.toString()))
-            }
-            val blocks = p.audioBlocks ?: 0
-            val concealed = p.audioConcealedBlocks ?: 0
-            val bursts = setting(AUDIO_BURSTS)?.toIntOrNull() ?: 4
-            if (blocks > 0 && concealed * 100 > blocks && bursts < MAX_AUDIO_BURSTS) {
-                out += Advice(Rule.AUDIO_BUFFER, mapOf(AUDIO_BURSTS to minOf(bursts + 2, MAX_AUDIO_BURSTS).toString()),
-                    listOf("%.1f".format(java.util.Locale.ROOT, concealed * 100.0 / blocks)))
-            }
-            val hottest = p.batteryMaxC?.takeIf { it >= HOT_BATTERY_C }
-            val throttled = events?.events.orEmpty().any { it.kind == "thermal" && it.detail in AT_THE_LIMIT }
-            if ((hottest != null || throttled) && (limit == 0 || limit > 30) && out.none { it.values[FPS_LIMIT] != null }) {
-                // The battery's temperature when it was hot; none when only the phone's heat warning says so.
-                out += Advice(Rule.HEAT, mapOf(FPS_LIMIT to "30"), listOfNotNull(hottest?.let { "%.0f".format(java.util.Locale.ROOT, it) }))
-            }
-        }
-        return out.sortedBy { if (it.rule.error) 0 else 1 }.take(max)
+    fun didNotOpen(run: SessionRun): Boolean = run.opened == false && !run.endReason.orEmpty().startsWith(FILE_FAILED) &&
+        (run.state == RunState.FAILED || run.state == RunState.ENDED && run.endReason == CANCELLED &&
+            (run.endedAt ?: run.lastSeenAt) - run.startedAt >= GAVE_UP_MS)
+
+    /**
+     * What the session suggests: errors first, then the surest; the first is the main one. At
+     * most [max], never two that write the same setting, and none that was tried and did not
+     * serve or that the game already has.
+     */
+    fun of(facts: SessionFacts, game: Game = Game(), max: Int = 3): List<Finding> {
+        val heat = heat(facts)?.takeIf { offered(it, facts, game) }
+        val scale = scale(facts, heat).takeIf { it != null && offered(it, facts, game) }
+        val reset = notOpened(facts, game)?.takeIf { offered(it, facts, game) }
+        val found = listOfNotNull(
+            driver(facts), reset, closedFromOutside(facts, game),
+            // "No setting fixes that" next to a test of the settings would contradict it.
+            if (reset == null) crash(facts) else null,
+            heat, scale, if (scale == null) steady30(facts) else null, pipelines(facts, game), audio(facts),
+        ).filter { offered(it, facts, game) }.sortedWith(compareBy({ !it.rule.error }, { it.certainty }))
+        val written = mutableSetOf<String>()
+        return found.filter { f -> f.values.keys.none { it in written }.also { free -> if (free) written += f.values.keys } }.take(max)
     }
+
+    // ---- errors ----
+
+    /** [SessionRun.endReason] of a run the lost GPU ended, as the core, the report file or the exit code says it. */
+    private fun gpuLost(reason: String?): Boolean = reason.orEmpty().contains("GPU device lost", ignoreCase = true)
+
+    private fun driver(facts: SessionFacts): Finding? {
+        val run = facts.run
+        val custom = when (run.driver?.loader) {
+            "custom" -> true
+            "system" -> false
+            else -> !facts.effective(DRIVER).isNullOrEmpty()        // not reported: what it booted with
+        }
+        if (run.state != RunState.FAILED || !custom) return null
+        val lost = gpuLost(run.endReason)
+        val origin = CrashOrigin.of(run)
+        if (!lost && origin != CrashOrigin.DRIVER && origin != CrashOrigin.UNKNOWN) return null
+        // The memory allocator gave up: no other driver answers for that.
+        if (!lost && run.nativeBacktrace?.abortMessage?.startsWith("Scudo ERROR") == true) return null
+        // It falls on the phone's own driver too: changing it is no way out.
+        if (facts.earlier.any { it.driverLoader == "system" && it.endState == RunState.FAILED &&
+                (gpuLost(it.endReason) || it.endReason.orEmpty().startsWith("native crash", ignoreCase = true)) }) return null
+        val key = run.driver?.key
+        val lostBefore = facts.earlier.take(4).any { key != null && it.driverKey == key && gpuLost(it.endReason) }
+        val clean = facts.earlier.take(3).filter { key != null && it.driverKey == key && it.endState == RunState.ENDED }.sumOf { it.playedMs }
+        val certainty = when {
+            lost -> if (lostBefore) Certainty.LIKELY else Certainty.POSSIBLE
+            origin == CrashOrigin.DRIVER -> Certainty.LIKELY
+            else -> Certainty.UNKNOWN
+        }.let { if (clean >= CLEAN_MS && it < Certainty.UNKNOWN) Certainty.entries[it.ordinal + 1] else it }
+        val name = run.driver?.label?.substringBefore(" \u00b7 ")
+        val proof = when {
+            lost -> name?.let { Evidence("adv_r_driver_lost", listOf(it)) } ?: Evidence("adv_r_driver_lost_unnamed")
+            origin == CrashOrigin.DRIVER -> name?.let { Evidence("adv_r_driver_crash", listOf(it)) } ?: Evidence("adv_r_driver_crash_unnamed")
+            else -> Evidence("adv_r_crash_unknown")
+        }
+        return Finding(Rule.SYSTEM_DRIVER, certainty, listOf(proof),
+            if (clean >= CLEAN_MS) Evidence("adv_a_driver_clean", listOf((clean / 60_000).toString())) else Evidence("adv_r_driver_slower"),
+            mapOf(DRIVER to ""))
+    }
+
+    private fun notOpened(facts: SessionFacts, game: Game): Finding? {
+        if (!didNotOpen(facts.run) || game.own.isEmpty()) return null
+        val now = facts.digest()
+        val opened = facts.earlier.filter { it.opened == true }
+        // It opened before with all of this the same: not the cause.
+        if (opened.any { it.driverKey != null && it.driverKey == now.driverKey && it.otherSettings != null &&
+                it.otherSettings == now.otherSettings && it.tested == now.tested }) return null
+        val count = Evidence("adv_r_reset_game", listOf(game.own.size.toString()))
+        fun explain(guard: String) = Finding(Rule.RESET_GAME, Certainty.POSSIBLE, listOf(count, Evidence(guard)))
+        return when (game.guard) {
+            Guard.LAST_GOOD -> explain("adv_r_guard")
+            Guard.CLEARS -> explain("adv_r_guard_clears")
+            // The values alone are not the cause; with another driver since, they may be.
+            Guard.OPENED_BEFORE -> reset(game, count).takeIf {
+                val driverThen = opened.firstOrNull()?.driverKey
+                driverThen != null && now.driverKey != null && driverThen != now.driverKey
+            }
+            Guard.IDLE -> reset(game, count)
+        }
+    }
+
+    private fun reset(game: Game, count: Evidence): Finding =
+        if (game.profileUndo.isNotEmpty()) Finding(Rule.RESET_GAME, Certainty.POSSIBLE, listOf(Evidence("adv_r_reset_profile")), values = game.profileUndo)
+        else Finding(Rule.RESET_GAME, Certainty.POSSIBLE, listOf(count), values = game.own.associateWith { null })
+
+    private fun closedFromOutside(facts: SessionFacts, game: Game): Finding? = when (facts.outsideKill) {
+        null -> null
+        // Signal 9 is also the player's own swipe: only when it is known to have been on screen.
+        OutsideKill.UNTOLD -> if (facts.inBackground == false) Finding(Rule.MEMORY, Certainty.UNKNOWN, listOf(Evidence("adv_r_killed"))) else null
+        OutsideKill.MEMORY -> if (facts.inBackground == true) null else {
+            val fact = Evidence("adv_r_memory")
+            val diedAt1x = facts.earlier.any { it.endReason == OutsideKill.MEMORY_REASON && !it.inBackground && at1x(it) }
+            scaleOf(facts)?.takeIf { !diedAt1x }
+                ?.let { Finding(Rule.MEMORY, Certainty.POSSIBLE, listOf(fact, Evidence("adv_r_memory_scale", listOf(it.name))), values = SCALE_1X) }
+                ?.takeIf { offered(it, facts, game) }
+                ?: Finding(Rule.MEMORY, Certainty.PROVEN, listOf(fact, Evidence("adv_r_memory_apps")))
+        }
+    }
+
+    private fun crash(facts: SessionFacts): Finding? {
+        val run = facts.run
+        if (run.state != RunState.FAILED || gpuLost(run.endReason)) return null
+        val text = when (CrashOrigin.of(run)) {
+            CrashOrigin.EMULATOR -> "adv_r_crash_app"
+            CrashOrigin.GUEST_CODE -> "adv_r_crash_game"
+            CrashOrigin.DRIVER, CrashOrigin.UNKNOWN -> return null
+            null -> when {
+                run.endReason == "Java crash" -> "adv_r_crash_app"
+                run.endReason.orEmpty().startsWith("not responding") -> "adv_r_crash_frozen"
+                else -> return null
+            }
+        }
+        return Finding(Rule.CRASH, Certainty.PROVEN, listOf(Evidence(text)))
+    }
+
+    // ---- performance ----
+
+    /** The run's numbers, when it was played for long enough to speak of the game. */
+    private fun measured(facts: SessionFacts): RunPerformance? = facts.run.performance?.takeIf { it.sampledSeconds >= MIN_SECONDS }
+
+    private class Scale(val x: Int, val y: Int) {
+        val name: String get() = if (x == y) "${x}x" else "${x}x$y"
+    }
+
+    /** The scale the session ran at, above 1x; null at 1x or when not recorded. */
+    private fun scaleOf(facts: SessionFacts): Scale? {
+        val x = facts.effective(SCALE_X)?.toIntOrNull() ?: return null
+        val y = facts.effective(SCALE_Y)?.toIntOrNull() ?: return null
+        return Scale(x, y).takeIf { x > 1 || y > 1 }
+    }
+
+    private fun at1x(d: SessionDigest) = d.tested[SCALE_X] == "1" && d.tested[SCALE_Y] == "1"
+
+    private fun pixels(scale: Scale) = Evidence("adv_r_scale_pixels", listOf(SessionFacts.pixelShare(scale.x, scale.y).orEmpty()))
+
+    /** The least of [limits]; none (0) is the console's own 60. */
+    private fun lowest(limits: List<Int>): Int = limits.minOfOrNull { if (it <= 0) 60 else it } ?: 60
+
+    /** The pace to hold the game to: a 30 FPS game with menus at 60 is one of 30. */
+    private fun pace(facts: SessionFacts): Int = if (facts.steadyNear30) minOf(30, facts.target) else facts.target
+
+    private fun scale(facts: SessionFacts, heat: Finding?): Finding? {
+        val p = measured(facts) ?: return null
+        val scale = scaleOf(facts) ?: return null
+        val median = p.fpsPercentile(0.5) ?: return null
+        if (facts.steadyNear30 || median >= facts.target * SLOW) return null
+        // Fine until the phone got hot: the heat comes first.
+        if (heat != null && slowdown(facts)?.let { it.before >= facts.target * SLOW } == true) return null
+        val at1x = facts.earlier.filter { at1x(it) && it.sampledSeconds >= MIN_SECONDS && lowest(it.fpsLimits) >= lowest(p.fpsLimits) }.mapNotNull { it.medianFps }
+        if (at1x.isNotEmpty() && at1x.max() - median < maxOf(3.0, median * 0.15)) return null
+        val reached = facts.sustainedFps?.takeIf { it >= median + 3 }
+        val proof = if (reached != null) Evidence("adv_r_scale", listOf(median.toString(), reached.toString(), scale.name))
+            else Evidence("adv_r_scale_ran", listOf(median.toString(), scale.name))
+        return Finding(Rule.SCALE_DOWN, Certainty.POSSIBLE, listOf(proof, pixels(scale)), Evidence("adv_a_cpu"), SCALE_1X)
+    }
+
+    private fun steady30(facts: SessionFacts): Finding? {
+        val p = measured(facts) ?: return null
+        val median = p.fpsPercentile(0.5) ?: return null
+        val low = p.fpsPercentile(0.05) ?: return null
+        if (facts.target < 60 || facts.steadyNear30 || median !in 34..52 || low >= 40) return null
+        return Finding(Rule.STEADY_30, Certainty.POSSIBLE,
+            listOf(Evidence("adv_r_steady", listOf(median.toString(), low.toString()))), Evidence("adv_a_slow_motion"), LIMIT_30)
+    }
+
+    private fun pipelines(facts: SessionFacts, game: Game): Finding? {
+        val p = measured(facts) ?: return null
+        val slow = p.slowFrames ?: return null
+        val joined = p.slowFramesCompiling ?: return null
+        val compiling = p.compilingSeconds ?: return null
+        // Creation is spread over the session, or every frame is slow: falling together says nothing.
+        if (slow < MIN_HITCHES || joined * 10 < slow * 6 || compiling * 10 > p.settledSeconds * 3) return null
+        if ((p.frameTimeUpperMs(0.5) ?: return null) > 40) return null
+        val proof = Evidence("adv_r_pipelines", listOf(joined.toString(), slow.toString()))
+        val threads = facts.effective(PIPELINE_THREADS)?.toIntOrNull()
+        val change = when {
+            facts.effective(ASYNC_SHADERS) == "false" ->
+                Finding(Rule.PIPELINES, Certainty.LIKELY, listOf(proof, Evidence("adv_r_pipelines_sync")), Evidence("adv_a_pop_in"), mapOf(ASYNC_SHADERS to "true"))
+            threads == 0 -> Finding(Rule.PIPELINES, Certainty.LIKELY, listOf(proof, Evidence("adv_r_pipelines_sync")), Evidence("adv_a_pop_in"),
+                mapOf(PIPELINE_THREADS to PIPELINE_THREADS_DEFAULT.toString()))
+            // -1 is automatic, most of the cores: never "too few".
+            threads != null && threads in 1 until PIPELINE_THREADS_DEFAULT -> Finding(Rule.PIPELINES, Certainty.LIKELY,
+                listOf(proof, Evidence("adv_r_pipelines_threads", listOf(threads.toString(), PIPELINE_THREADS_DEFAULT.toString()))),
+                values = mapOf(PIPELINE_THREADS to PIPELINE_THREADS_DEFAULT.toString()))
+            else -> null
+        }
+        return change?.takeIf { offered(it, facts, game) }
+            ?: Finding(Rule.PIPELINES, Certainty.LIKELY, listOf(proof, Evidence("adv_r_pipelines_next")))
+    }
+
+    private fun audio(facts: SessionFacts): Finding? {
+        val p = measured(facts) ?: return null
+        val blocks = p.audioBlocksAfterStart?.takeIf { it > 0 } ?: return null
+        val late = p.audioConcealedAfterStart ?: return null
+        val strip = facts.strip?.checked() ?: return null
+        if (late * 100 <= blocks) return null
+        var normal = 0L
+        var all = 0L
+        var active = 0
+        val pace = pace(facts)
+        for (i in strip.fps.indices) {
+            val count = strip.concealed[i].coerceAtLeast(0)
+            if (active >= RunPerformance.AUDIO_AFTER_SECONDS) {
+                all += count
+                if (strip.fps[i] >= pace * SLOW && strip.low[i] >= pace * 0.5) normal += count
+            }
+            if (strip.fps[i] >= 0) active += strip.bucketSeconds
+        }
+        if (all == 0L) return null
+        if (normal * 10 <= all * 4) return Finding(Rule.AUDIO_BUFFER, Certainty.LIKELY, listOf(Evidence("adv_r_audio_slow")))
+        val bursts = facts.effective(AUDIO_BURSTS)?.toIntOrNull() ?: return null
+        // The buffer is AAudio's: the other output does not read this setting.
+        if (normal * 10 < all * 6 || bursts >= MAX_AUDIO_BURSTS || p.audioBackend != "AAudio") return null
+        return Finding(Rule.AUDIO_BUFFER, Certainty.LIKELY,
+            listOf(Evidence("adv_r_audio", listOf("%.1f".format(Locale.ROOT, late * 100.0 / blocks)))), Evidence("adv_a_bluetooth"),
+            mapOf(AUDIO_BURSTS to minOf(bursts + 2, MAX_AUDIO_BURSTS).toString()))
+    }
+
+    /** The FPS (medians) [before] and [after] the phone got hot; [warned]: Android said it was slowing down. */
+    private class Slowdown(val before: Int, val after: Int, val warned: Boolean)
+
+    /** Null when the game kept its pace, or when either side of the heat was not measured. */
+    private fun slowdown(facts: SessionFacts): Slowdown? {
+        val strip = facts.strip?.checked() ?: return null
+        val log = facts.events
+        val warning = strip.thermal.indexOfFirst { it >= THERMAL_SEVERE }.takeIf { it >= 0 }
+            ?: log?.events?.firstOrNull { it.kind == "thermal" && it.detail in AT_THE_LIMIT }?.let { (it.atMs / 1000 / strip.bucketSeconds).toInt() }
+        // Without a warning, only where one would have been recorded.
+        val listened = strip.thermal.any { it >= 0 } || log != null && log.dropped == 0
+        val at = warning ?: strip.batteryDeciC.indexOfFirst { it >= HOT_BATTERY_C * 10 }.takeIf { it >= 0 && listened } ?: return null
+        val slices = HEAT_SECONDS / strip.bucketSeconds
+        fun median(from: Int, to: Int): Int? = strip.fps.subList(from.coerceIn(0, strip.fps.size), to.coerceIn(0, strip.fps.size))
+            .filter { it >= 0 }.sorted().takeIf { it.size * strip.bucketSeconds >= HEAT_MIN_SECONDS }?.let { it[(it.size - 1) / 2] }
+        // A 30 FPS game that left its menus at 60 as the phone got hot did not slow down.
+        val before = minOf(median(at - slices, at) ?: return null, pace(facts))
+        val after = median(at, at + slices) ?: return null
+        return Slowdown(before, after, warning != null).takeIf { after <= before * SLOWED }
+    }
+
+    private fun heat(facts: SessionFacts): Finding? {
+        val p = measured(facts) ?: return null
+        val slowed = slowdown(facts) ?: return null
+        val certainty = if (slowed.warned) Certainty.LIKELY else Certainty.POSSIBLE
+        val proof = if (slowed.warned) Evidence("adv_r_heat_limit", listOf(slowed.before.toString(), slowed.after.toString()))
+            else Evidence("adv_r_heat", listOf("%.0f".format(Locale.ROOT, p.batteryMaxC ?: HOT_BATTERY_C), slowed.before.toString(), slowed.after.toString()))
+        val against = Evidence(if (slowed.warned) "adv_a_scene" else "adv_a_charging")
+        // At 30 already: a limit of 30 would change nothing.
+        if (pace(facts) > 33 && (p.fpsPercentile(0.5) ?: 0) > 33) {
+            return Finding(Rule.HEAT, certainty, listOf(proof), if (slowed.warned) Evidence("adv_a_slow_motion") else against, LIMIT_30)
+        }
+        val scale = scaleOf(facts)
+        return when {
+            scale != null -> Finding(Rule.HEAT, certainty, listOf(proof, pixels(scale)), against, SCALE_1X)
+            slowed.warned -> Finding(Rule.HEAT, certainty, listOf(proof), against)
+            else -> null
+        }
+    }
+
+    // ---- what was tried ----
+
+    /** [Tried.wrote] for a change: "key=value" in key order; a bare key = back to the global value. */
+    fun wrote(values: Map<String, String?>): String =
+        values.toSortedMap().entries.joinToString(";") { (key, value) -> if (value == null) key else "$key=$value" }
+
+    /**
+     * Not what the game already has, nor what was tried on this driver, app and game version (the
+     * session's that gave the suggestion) and did not serve. Not known counts as the same. A test
+     * without an answer may be offered once more.
+     */
+    private fun offered(f: Finding, facts: SessionFacts, game: Game): Boolean {
+        if (f.values.isEmpty()) return true
+        if (f.values.all { (key, value) -> if (value == null) key !in game.own else game.saved(key) == value }) return false
+        fun same(a: String?, b: String?) = a.isNullOrEmpty() || b.isNullOrEmpty() || a == b
+        val wrote = wrote(f.values)
+        val run = facts.run
+        val before = game.tried.filter { it.rule == f.rule.id && it.wrote == wrote && same(it.build, run.buildVersion) &&
+            same(it.driverKey, run.driver?.key) && same(it.gameHash, run.moduleHashes.firstOrNull()) }
+        return before.none { it.verdict != Verdict.INCONCLUSIVE } && before.size < 2
+    }
+
+    /** The name of [f]'s title string. */
+    fun title(f: Finding): String = when (f.rule) {
+        Rule.SYSTEM_DRIVER -> "adv_t_system_driver"
+        Rule.RESET_GAME -> when {
+            f.values.isEmpty() -> "adv_t_not_opened"
+            f.evidence.any { it.text == "adv_r_reset_profile" } -> "adv_t_reset_profile"
+            else -> "adv_t_reset_game"
+        }
+        Rule.PIPELINES -> "adv_t_pipelines"
+        Rule.SCALE_DOWN -> "adv_t_scale"
+        Rule.STEADY_30 -> "adv_t_steady"
+        Rule.AUDIO_BUFFER -> if (f.values.isEmpty()) "adv_t_audio_slow" else "adv_t_audio"
+        Rule.HEAT -> when {
+            FPS_LIMIT in f.values -> "adv_t_heat"
+            f.values.isNotEmpty() -> "adv_t_scale"
+            else -> "adv_t_hot"
+        }
+        Rule.MEMORY -> if (f.certainty == Certainty.UNKNOWN) "adv_t_killed" else "adv_t_memory"
+        Rule.CRASH -> "adv_t_crash"
+    }
+
+    // ---- when it shows ----
 
     /** When the sheet shows: always, only after errors, or never. */
     enum class Mode { ALWAYS, ERRORS, NEVER }
 
     /**
-     * What is left to show of [advice] for [titleId]: by [mode]; nothing for a muted game; no
+     * What is left to show of [findings] for [titleId]: by [mode]; nothing for a muted game; no
      * muted rule (for every game or for this one); performance suggestions at most once a day per
-     * game ([lastPerformanceShown], 0 for never).
+     * game ([lastPerformanceShown], 0 for never). Performance findings that change nothing do not
+     * open the sheet by themselves.
      */
-    fun shown(advice: List<Advice>, titleId: String, mode: Mode, muted: Set<String>, lastPerformanceShown: Long, now: Long): List<Advice> {
+    fun shown(findings: List<Finding>, titleId: String, mode: Mode, muted: Set<String>, lastPerformanceShown: Long, now: Long): List<Finding> {
         if (mode == Mode.NEVER || gameKey(titleId) in muted) return emptyList()
         val recent = now - lastPerformanceShown < DAY_MS
-        return advice.filter { a ->
-            (a.rule.error || mode == Mode.ALWAYS) && a.rule.id !in muted && ruleKey(a.rule, titleId) !in muted && (a.rule.error || !recent)
-        }
+        return findings.filter { f ->
+            (f.rule.error || mode == Mode.ALWAYS) && f.rule.id !in muted && ruleKey(f.rule, titleId) !in muted && (f.rule.error || !recent)
+        }.takeIf { left -> left.any { it.rule.error || it.values.isNotEmpty() } }.orEmpty()
     }
 
     fun gameKey(titleId: String) = "game@${titleId.uppercase()}"

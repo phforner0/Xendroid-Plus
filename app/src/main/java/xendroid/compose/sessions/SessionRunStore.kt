@@ -50,6 +50,15 @@ data class SessionRun(
     /** The crashing thread's backtrace from the platform's tombstone, for a native crash
      *  (API 31+), filled in when the run is reconciled after its process died. */
     val nativeBacktrace: NativeBacktrace? = null,
+    /** The patches on when the title started ([patchesKeyOf]); null when not recorded. */
+    val patchesKey: String? = null,
+    /** Whether the game drew real frames, as the boot guard saw it: true once it confirmed the
+     *  start, false while it was watching and had not; null when nobody watched (older records,
+     *  a start with options for one time). Never a guess from the seconds measured. */
+    val opened: Boolean? = null,
+    /** Keys the player changed in the game's own menu during the session ("Section|name", or an
+     *  app key), also the ones changed back since; null in older records. */
+    val changedInGame: List<String>? = null,
 ) {
     /** Time the title was actually running; null until it started. */
     val playedMs: Long? get() = runningAt?.let { start -> ((endedAt ?: lastSeenAt) - start).coerceAtLeast(0) }
@@ -89,6 +98,7 @@ class SessionRunStore(
     private val titlePattern = Regex("[0-9A-F]{8}")
     private val xuidPattern = Regex("[0-9A-F]{16}")
     private val hashPattern = Regex("[0-9A-F]{16}")
+    private val patchesPattern = Regex("[0-9a-f]{8}")
 
     private fun file(runId: String): File {
         require(idPattern.matches(runId)) { "Invalid run id" }
@@ -99,6 +109,12 @@ class SessionRunStore(
     private fun eventsFile(runId: String): File {
         require(idPattern.matches(runId)) { "Invalid run id" }
         return File(root, "$runId$EVENTS")
+    }
+
+    /** The run second by second ([SessionStrip]), beside its record like the events. */
+    private fun stripFile(runId: String): File {
+        require(idPattern.matches(runId)) { "Invalid run id" }
+        return File(root, "$runId$STRIP")
     }
 
     /** Where the run's core leaves a fatal error's message before it aborts (xe_fatal_report.h). */
@@ -129,27 +145,29 @@ class SessionRunStore(
         val now = clock()
         val run = SessionRun(runId = UUID.randomUUID().toString(), state = RunState.BEGIN,
             launchSource = launchSource.take(32), gamePath = gamePath.take(4096), buildVersion = buildVersion.take(128),
-            pid = pid, startedAt = now, lastSeenAt = now)
+            pid = pid, startedAt = now, lastSeenAt = now, changedInGame = emptyList())
         write(run)
         prune()
         run
     }
 
     /** First observation of the running title (from the core). Later calls only refresh lastSeenAt
-     * and fill in the driver (and the boot's changed settings) if they were not known yet. */
+     * and fill in the driver (and the boot's changed settings and patches) if they were not known yet. */
     fun running(runId: String, titleId: String, driver: xendroid.compose.driver.DriverIdentity? = null,
                 profileXuid: String? = null, moduleHashes: List<String> = emptyList(),
-                changedSettings: List<String>? = null): SessionRun? =
+                changedSettings: List<String>? = null, patchesKey: String? = null): SessionRun? =
         transition(runId) { run, now ->
             require(titlePattern.matches(titleId)) { "Invalid Title ID" }
             val profile = profileXuid?.trim()?.uppercase()?.takeIf { xuidPattern.matches(it) }
             val settings = run.changedSettings ?: changedSettings?.let(::boundSettings)
+            val patches = run.patchesKey ?: patchesKey?.takeIf { patchesPattern.matches(it) }
             if (run.state == RunState.BEGIN) {
                 run.copy(state = RunState.RUNNING, titleId = titleId, runningAt = now, lastSeenAt = now, driver = driver,
                     profileXuid = profile, moduleHashes = mergeHashes(run.moduleHashes, moduleHashes),
-                    changedSettings = settings)
+                    changedSettings = settings, patchesKey = patches)
             } else run.copy(lastSeenAt = now, driver = run.driver ?: driver, profileXuid = run.profileXuid ?: profile,
-                moduleHashes = mergeHashes(run.moduleHashes, moduleHashes), changedSettings = settings)
+                moduleHashes = mergeHashes(run.moduleHashes, moduleHashes), changedSettings = settings,
+                patchesKey = patches)
         }
 
     /** One printable line per setting, each and all of them bounded (the record stays small). */
@@ -158,7 +176,7 @@ class SessionRunStore(
 
     fun heartbeat(runId: String, performance: RunPerformance? = null,
                   driver: xendroid.compose.driver.DriverIdentity? = null,
-                  moduleHashes: List<String> = emptyList()): SessionRun? = transition(runId) { run, now ->
+                  moduleHashes: List<String> = emptyList(), strip: SessionStrip? = null): SessionRun? = transition(runId, strip) { run, now ->
         run.copy(lastSeenAt = now, performance = performance ?: run.performance, driver = run.driver ?: driver,
             moduleHashes = mergeHashes(run.moduleHashes, moduleHashes))
     }
@@ -173,9 +191,10 @@ class SessionRunStore(
     }
 
     /** Final transition by the run's own process. A run that is already final is left as it is. */
-    fun finish(runId: String, state: RunState, reason: String, performance: RunPerformance? = null): SessionRun? {
+    fun finish(runId: String, state: RunState, reason: String, performance: RunPerformance? = null,
+               strip: SessionStrip? = null): SessionRun? {
         require(state.final) { "Not a final state" }
-        return transition(runId) { run, now ->
+        return transition(runId, strip) { run, now ->
             run.copy(state = state, endedAt = now, lastSeenAt = now, endReason = run.endReason ?: reason.take(200),
                 performance = performance ?: run.performance)
         }
@@ -199,11 +218,42 @@ class SessionRunStore(
         }.getOrNull()
     }
 
-    private fun transition(runId: String, change: (SessionRun, Long) -> SessionRun): SessionRun? = locked {
+    /**
+     * Whether the game drew real frames, by the boot guard: [confirmed] false as it starts
+     * watching, true at once when it confirms (a crash may follow). On disk when this returns.
+     */
+    fun opened(runId: String, confirmed: Boolean = true): SessionRun? = transition(runId) { run, now ->
+        run.copy(lastSeenAt = now, opened = confirmed || run.opened == true)
+    }
+
+    /** The player changed [keys] in the game's own menu; they stay listed even if changed back. */
+    fun changedInGame(runId: String, keys: Collection<String>): SessionRun? = transition(runId) { run, now ->
+        val clean = keys.map { key -> key.filter { it >= ' ' }.trim().take(MAX_KEY_CHARS) }.filter { it.isNotEmpty() }
+        val all = (run.changedInGame.orEmpty() + clean).distinct().take(MAX_CHANGED_KEYS)
+        // A slider reports every step: only a new key is worth a write.
+        if (all == run.changedInGame) run else run.copy(lastSeenAt = now, changedInGame = all)
+    }
+
+    /** The run's last written strip; null when there is none or it is damaged. */
+    fun strip(runId: String): SessionStrip? = locked {
+        val file = stripFile(runId)
+        runCatching {
+            if (!file.isFile || file.length() > SessionStrip.MAX_BYTES) null
+            else json.decodeFromString<SessionStrip>(file.readText()).checked()
+        }.getOrNull()
+    }
+
+    /** [strip] is written with the record, under the same lock; the record comes first and never depends on it. */
+    private fun transition(runId: String, strip: SessionStrip? = null, change: (SessionRun, Long) -> SessionRun): SessionRun? = locked {
         val file = file(runId)
         val current = read(file) ?: return@locked null
         if (current.state.final) return@locked current
-        change(current, clock()).also(::write)
+        change(current, clock()).also { if (it !== current) write(it) }.also {
+            if (strip != null && strip.fps.isNotEmpty()) runCatching {
+                val text = json.encodeToString(strip)
+                if (text.length <= SessionStrip.MAX_BYTES) ArchiveFiles.atomicText(stripFile(runId), text)
+            }
+        }
     }
 
     /**
@@ -247,14 +297,14 @@ class SessionRunStore(
     /** Recents and play time per title, from runs whose title actually started. */
     fun titleActivity(): List<TitleActivity> = titleActivityOf(runs())
 
-    /** Keeps the newest [maxRecords] final runs; open runs are never pruned. A flight
+    /** Keeps the newest [maxRecords] final runs; open runs are never pruned. A strip or a flight
      *  recorder log goes with its run, and one whose run is gone is removed too. */
     private fun prune() {
         val finals = root.listFiles { f -> f.name.endsWith(".json") }.orEmpty()
             .mapNotNull { f -> read(f)?.let { f to it } }.filter { it.second.state.final }
             .sortedByDescending { it.second.startedAt }
         finals.drop(maxRecords).forEach { it.first.delete() }
-        for (suffix in listOf(EVENTS, FATAL)) {
+        for (suffix in listOf(EVENTS, FATAL, STRIP)) {
             root.listFiles { f -> f.name.endsWith(suffix) }.orEmpty()
                 .filter { !File(root, it.name.removeSuffix(suffix) + ".json").isFile }
                 .forEach { it.delete() }
@@ -267,13 +317,21 @@ class SessionRunStore(
     private companion object {
         const val EVENTS = ".events"
         const val FATAL = ".fatal"
+        const val STRIP = ".strip"
         const val NATIVE_CRASH = "native crash: "
         const val MAX_MODULE_HASHES = 16
         // The core lists at most 200 and says when there were more (xe_changed_settings.h).
         const val MAX_SETTINGS = 201
         const val MAX_SETTING_CHARS = 240
+        const val MAX_CHANGED_KEYS = 64
+        const val MAX_KEY_CHARS = 120
     }
 }
+
+/** The patches a title starts with, as 8 hex digits: one line per patch that is on, in any order
+ *  (none on has a key too, so it is not taken for "not recorded"). */
+fun patchesKeyOf(enabled: List<String>): String =
+    ArchiveFiles.sha256(enabled.sorted().joinToString("\n").byteInputStream()).take(8)
 
 /** Recents and play time per title, from the finished runs among [runs] whose title started. */
 fun titleActivityOf(runs: List<SessionRun>): List<TitleActivity> = runs.filter { it.titleId != null && it.state.final }

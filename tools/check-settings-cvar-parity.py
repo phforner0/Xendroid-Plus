@@ -460,6 +460,12 @@ def check_parity() -> tuple[int, list[str], str]:
             else:
                 errors.append(f"{key}: type mismatch (SettingsSchema={kind} vs C++={ctyp} in {cpath})")
 
+    # The app reads a line missing from a run's changed settings as the core's default.
+    facts = (SCHEMA_KT.parent.parent / "sessions" / "SessionFacts.kt").read_text(encoding="utf-8")
+    block = facts.split("CORE_DEFAULTS = mapOf(", 1)[1].split("\n        )", 1)[0].replace(
+        "SessionAdvice.PIPELINE_THREADS", '"Vulkan|vulkan_pipeline_creation_threads"')
+    if dict(re.findall(r'"([^"]+)" to "([^"]*)"', block)) != {k: v[3] for k, v in DOCUMENTED_UX_DIVERGENCES.items()}:
+        errors.append("SessionFacts.kt CORE_DEFAULTS differs from DOCUMENTED_UX_DIVERGENCES")
     for stale in sorted(set(DOCUMENTED_UX_DIVERGENCES) - seen_divergences):
         errors.append(f"stale DOCUMENTED_UX_DIVERGENCES entry: {stale} no longer in SettingsSchema.kt")
 
