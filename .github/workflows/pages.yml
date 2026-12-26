@@ -65,7 +65,8 @@ on:
   # Releases are published by the "Xendroid+" workflow with the run's token,
   # which starts no other workflow; its completion does.
   workflow_run:
-    workflows: ['Xendroid+']
+    # In this list '+' is a pattern character, so the name needs the escape.
+    workflows: ['Xendroid\+']
     types: [completed]
     branches: [main]
   schedule:

@@ -2,7 +2,8 @@ name: Cache cleanup
 
 on:
   workflow_run:
-    workflows: [XenDroid]
+    # In this list '+' is a pattern character, so the name needs the escape.
+    workflows: ['Xendroid\+']
     types: [completed]
   workflow_dispatch:
 
