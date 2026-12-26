@@ -12,8 +12,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <deque>
@@ -26,6 +28,124 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+namespace xe {
+namespace gpu {
+namespace pipeline_creation {
+
+// Whether the end of a submission waits for the queued pipelines. With draws of
+// unready pipelines dropped it must not: the queue also has the whole preload of
+// the storage, tens of seconds of work with a cold driver cache.
+inline bool SubmissionAwaitsCreation(bool startup_loading,
+                                     bool async_skip_draws) {
+  return !startup_loading && !async_skip_draws;
+}
+
+// A priority queue (a heap in a vector) that can also give up a given
+// pipeline's request, for ExpeditePipeline, or move it to the front.
+template <typename Request>
+class RequestHeap {
+ public:
+  // Higher priority first, and the last promoted first among the promoted.
+  struct PriorityCompare {
+    bool operator()(const Request& a, const Request& b) const {
+      // max-heap: lower priority at bottom
+      return a.priority != b.priority ? a.priority < b.priority
+                                      : a.promotion < b.promotion;
+    }
+  };
+
+  bool empty() const { return heap_.empty(); }
+  const Request& top() const { return heap_.front(); }
+  void push(const Request& creation_arguments) {
+    heap_.push_back(creation_arguments);
+    std::push_heap(heap_.begin(), heap_.end(), PriorityCompare());
+  }
+  void pop() {
+    std::pop_heap(heap_.begin(), heap_.end(), PriorityCompare());
+    heap_.pop_back();
+  }
+  // Removes the queued request of `pipeline` into creation_arguments_out.
+  bool Take(const void* pipeline, Request& creation_arguments_out) {
+    auto it = Find(pipeline);
+    if (it == heap_.end()) {
+      return false;
+    }
+    creation_arguments_out = *it;
+    *it = heap_.back();
+    heap_.pop_back();
+    std::make_heap(heap_.begin(), heap_.end(), PriorityCompare());
+    return true;
+  }
+  bool Contains(const void* pipeline) const {
+    return std::any_of(heap_.begin(), heap_.end(), [pipeline](const Request& a) {
+      return &a.pipeline->second == pipeline;
+    });
+  }
+  bool HasTicketAtOrBefore(uint64_t required_ticket) const {
+    if (required_ticket == 0) {
+      return false;
+    }
+    return std::any_of(
+        heap_.begin(), heap_.end(), [required_ticket](const Request& a) {
+          return a.creation_ticket != 0 && a.creation_ticket <= required_ticket;
+        });
+  }
+  // Moves the request ahead of all the others, including the ones promoted
+  // before. again = false leaves one already promoted where it is: for draws
+  // that don't wait, which ask for the same pipeline many times.
+  bool PromoteToMaxPriority(const void* pipeline, bool again = true) {
+    auto it = Find(pipeline);
+    if (it == heap_.end()) {
+      return false;
+    }
+    if (again || it->priority < 255) {
+      it->priority = 255;
+      it->promotion = ++last_promotion_;
+      // Now above all the others, so it goes up to the top, without the cost of
+      // make_heap with the thousands of requests of the preload.
+      for (size_t i = size_t(it - heap_.begin()); i;) {
+        const size_t parent = (i - 1) / 2;
+        std::swap(heap_[i], heap_[parent]);
+        i = parent;
+      }
+    }
+    return true;
+  }
+
+ private:
+  auto Find(const void* pipeline) {
+    return std::find_if(heap_.begin(), heap_.end(),
+                        [pipeline](const Request& a) {
+                          return &a.pipeline->second == pipeline;
+                        });
+  }
+
+  std::vector<Request> heap_;
+  uint64_t last_promotion_ = 0;
+};
+
+// Waits up to timeout for done(), with the request of the pipeline moved ahead
+// of all the others (the preload of the storage is queued with the same
+// priorities as the draws). Call with the lock of the queue held.
+template <typename Heap, typename Done>
+bool PromoteAndAwait(Heap& queue, const void* pipeline,
+                     std::unique_lock<std::mutex>& lock,
+                     std::condition_variable& request_cond,
+                     std::condition_variable& done_cond,
+                     std::chrono::milliseconds timeout, Done done) {
+  queue.PromoteToMaxPriority(pipeline);
+  if (!queue.empty()) {
+    request_cond.notify_one();
+  }
+  return done_cond.wait_for(lock, timeout, done);
+}
+
+}  // namespace pipeline_creation
+}  // namespace gpu
+}  // namespace xe
+
+#if !defined(XENIA_GPU_PIPELINE_CREATION_PURE_LOGIC_ONLY)
 
 #include "xenia/base/hash.h"
 #include "xenia/base/platform.h"
@@ -48,6 +168,11 @@
 
 namespace xe {
 namespace gpu {
+
+namespace draw_cuts {
+class ColdPipelineWaitBudget;
+}  // namespace draw_cuts
+
 namespace vulkan {
 
 class VulkanCommandProcessor;
@@ -297,9 +422,10 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   // EndSubmission().
   void MaybeSaveVkPipelineCache();
   bool IsCreatingPipelines();
-  // Waits for any pipeline creation needed by the current draw path to finish
-  // before state is consumed. This was added so strict ZPD query paths stop
-  // racing pipeline compilation and then blocking work on incomplete state.
+  // Whether EndSubmission (or the submit worker) waits for the pipelines.
+  bool AwaitsCreationAtSubmission() const;
+  // Waits for all the queued pipelines before a submission is ended early, only
+  // when the submission would wait for them itself.
   void AwaitPipelineCompletion();
   // For a draw that can't be dropped while its pipeline is still being created:
   // creates the pipeline on this thread if it is still queued, or waits for the
@@ -311,13 +437,18 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
   bool ExpeditePipeline(Pipeline* pipeline);
   // Bounded wait (up to timeout_ms) on background creation threads for
   // solid-color / visible-RT draws before dropping or standing in (adapted from
-  // XDroid360 33623e916, BSD-3-Clause).
+  // XDroid360 33623e916, BSD-3-Clause). The pipeline goes to the front of the
+  // queue. With a timeout of 0, there's no wait, and it goes there only once, to
+  // stay behind the ones waited for later.
   bool WaitForPipeline(Pipeline* pipeline, uint32_t timeout_ms);
   // Resolves a deferred pipeline slot at DeferredCommandBuffer::Execute() time.
   // Returns VK_NULL_HANDLE if creation failed or did not finish within the
-  // bounded wait so replay safely drops the draws.
-  VkPipeline ResolvePipelineForReplay(Pipeline* pipeline, uint32_t timeout_ms,
-                                      bool expedite_on_replay);
+  // bounded wait so replay safely drops the draws. wait_budget (of the replaying
+  // thread) limits the bounded waits of a frame to frame_limit_ms, 0 for no
+  // limit.
+  VkPipeline ResolvePipelineForReplay(
+      Pipeline* pipeline, uint32_t timeout_ms, uint32_t frame_limit_ms,
+      bool expedite_on_replay, draw_cuts::ColdPipelineWaitBudget* wait_budget);
 
   VulkanShader* LoadShader(xenos::ShaderType shader_type,
                            const uint32_t* host_address, uint32_t dword_count);
@@ -616,85 +747,12 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
     // Monotonic ticket for primary pipelines queued from ConfigurePipeline
     // (0 for background LTO re-links and startup storage preload).
     uint64_t creation_ticket = 0;
+    // Order of the last RequestHeap::PromoteToMaxPriority.
+    uint64_t promotion = 0;
   };
 
-  // Comparator for priority queue - higher priority first.
-  struct PipelineCreationPriorityCompare {
-    bool operator()(const PipelineCreationArguments& a,
-                    const PipelineCreationArguments& b) const {
-      return a.priority < b.priority;  // max-heap: lower priority at bottom
-    }
-  };
-
-  // A priority queue (a heap in a vector) that can also give up a given
-  // pipeline's request, for ExpeditePipeline.
-  class CreationRequestHeap {
-   public:
-    bool empty() const { return heap_.empty(); }
-    const PipelineCreationArguments& top() const { return heap_.front(); }
-    void push(const PipelineCreationArguments& creation_arguments) {
-      heap_.push_back(creation_arguments);
-      std::push_heap(heap_.begin(), heap_.end(),
-                     PipelineCreationPriorityCompare());
-    }
-    void pop() {
-      std::pop_heap(heap_.begin(), heap_.end(),
-                    PipelineCreationPriorityCompare());
-      heap_.pop_back();
-    }
-    // Removes the queued request of `pipeline` into creation_arguments_out.
-    bool Take(const Pipeline* pipeline,
-              PipelineCreationArguments& creation_arguments_out) {
-      auto it = std::find_if(heap_.begin(), heap_.end(),
-                             [pipeline](const PipelineCreationArguments& a) {
-                               return &a.pipeline->second == pipeline;
-                             });
-      if (it == heap_.end()) {
-        return false;
-      }
-      creation_arguments_out = *it;
-      *it = heap_.back();
-      heap_.pop_back();
-      std::make_heap(heap_.begin(), heap_.end(),
-                     PipelineCreationPriorityCompare());
-      return true;
-    }
-    bool Contains(const Pipeline* pipeline) const {
-      return std::any_of(heap_.begin(), heap_.end(),
-                         [pipeline](const PipelineCreationArguments& a) {
-                           return &a.pipeline->second == pipeline;
-                         });
-    }
-    bool HasTicketAtOrBefore(uint64_t required_ticket) const {
-      if (required_ticket == 0) {
-        return false;
-      }
-      return std::any_of(
-          heap_.begin(), heap_.end(),
-          [required_ticket](const PipelineCreationArguments& a) {
-            return a.creation_ticket != 0 &&
-                   a.creation_ticket <= required_ticket;
-          });
-    }
-    bool PromoteToMaxPriority(const Pipeline* pipeline) {
-      auto it = std::find_if(heap_.begin(), heap_.end(),
-                             [pipeline](const PipelineCreationArguments& a) {
-                               return &a.pipeline->second == pipeline;
-                             });
-      if (it == heap_.end()) {
-        return false;
-      }
-      if (it->priority < 255) {
-        it->priority = 255;
-        std::make_heap(heap_.begin(), heap_.end(),
-                       PipelineCreationPriorityCompare());
-      }
-      return true;
-    }
-
-   private:
-    std::vector<PipelineCreationArguments> heap_;
-  };
+  using CreationRequestHeap =
+      pipeline_creation::RequestHeap<PipelineCreationArguments>;
 
   // Can be called from multiple threads. use_try_claim atomically claims the
   // translation so concurrent callers (draw thread + creation threads)
@@ -1058,5 +1116,7 @@ class VulkanPipelineCache : public GuestSpirvShaderCache::Host {
 }  // namespace vulkan
 }  // namespace gpu
 }  // namespace xe
+
+#endif  // !defined(XENIA_GPU_PIPELINE_CREATION_PURE_LOGIC_ONLY)
 
 #endif  // XENIA_GPU_VULKAN_VULKAN_PIPELINE_STATE_CACHE_H_

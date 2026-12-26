@@ -245,6 +245,14 @@ DEFINE_uint32(
     "color-writing guest draws before dropping or using a placeholder, "
     "avoiding missing solid geometry flashes (0 disables bounded wait).",
     "Vulkan");
+DEFINE_uint32(
+    vulkan_async_color_wait_frame_ms, 32,
+    "Maximum milliseconds spent in the waits of vulkan_async_color_wait_ms in a "
+    "frame, as each draw waits for its own pipeline: 15 new ones held the frame "
+    "for 240 ms. Past it, draws are dropped until their pipelines are ready, "
+    "except the first of a depth-only vertex shader (0 = no limit). Read per "
+    "draw (debug.xendroid.color_wait_frame_ms on Android).",
+    "Vulkan");
 
 DEFINE_bool(
     vulkan_texture_descriptor_set_frame_reuse, true,
@@ -957,6 +965,21 @@ void PollDebugPropertyOverrides(CommandProcessor& command_processor) {
             "readback_resolve_uma_read_watch_min_kb = {}",
             min_kb);
       }
+    }
+  }
+  // Milliseconds of waits for cold pipelines in a frame (0 = no limit), read per
+  // draw.
+  char color_wait_frame_value[PROP_VALUE_MAX] = {};
+  if (__system_property_get("debug.xendroid.color_wait_frame_ms",
+                            color_wait_frame_value) > 0 &&
+      color_wait_frame_value[0] >= '0' && color_wait_frame_value[0] <= '9') {
+    const uint32_t limit_ms = uint32_t(std::atoi(color_wait_frame_value));
+    if (cvars::vulkan_async_color_wait_frame_ms != limit_ms) {
+      cvars::vulkan_async_color_wait_frame_ms = limit_ms;
+      XELOGI(
+          "debug.xendroid.color_wait_frame_ms: "
+          "vulkan_async_color_wait_frame_ms = {}",
+          limit_ms);
     }
   }
   // The shading rate of the multisampled scene draws, read per draw.
@@ -9443,6 +9466,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
   };
   VkPipeline current_pipeline = VK_NULL_HANDLE;
   uint32_t replay_wait_ms = 0;
+  uint32_t replay_wait_frame_ms = 0;
   bool replay_expedite_pipeline = false;
   bool configured_placeholder_bound = false;
   bool placeholder_writes_no_color = false;
@@ -9471,6 +9495,15 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
           }
         } else if (!memexport_ranges_.empty()) {
           pipeline_wait_reason = "memexport";
+        } else if (!pixel_shader && !vertex_shader_drawn &&
+                   cvars::vulkan_async_color_wait_ms > 0) {
+          // May be a shadow map drawn only once (#163): dropped here, it would
+          // be missing for good, as the next draw doesn't wait.
+          if (bind_on_replay) {
+            replay_expedite_pipeline = true;
+          } else {
+            pipeline_wait_reason = "first draw of a depth-only shader";
+          }
         } else if (bind_on_replay) {
           if (!cvars::vulkan_async_skip_draws ||
               (cvars::vulkan_async_wait_persistent_draws &&
@@ -9541,11 +9574,19 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
                                                  normalized_color_mask,
                                                  vertex_shader_drawn) &&
         (current_pipeline == VK_NULL_HANDLE || configured_placeholder_bound)) {
+      const uint32_t wait_frame_ms = draw_cuts::ColdPipelineWaitFrameLimitMs(
+          pixel_shader != nullptr, vertex_shader_drawn,
+          cvars::vulkan_async_color_wait_frame_ms);
       if (bind_on_replay) {
         replay_wait_ms = cvars::vulkan_async_color_wait_ms;
+        replay_wait_frame_ms = wait_frame_ms;
       } else {
-        if (pipeline_cache_->WaitForPipeline(
-                pipeline, cvars::vulkan_async_color_wait_ms)) {
+        record_pipeline_wait_budget_.BeginFrame(frame_current_);
+        if (record_pipeline_wait_budget_.Await(
+                cvars::vulkan_async_color_wait_ms, wait_frame_ms,
+                [&](uint32_t wait_ms) {
+                  return pipeline_cache_->WaitForPipeline(pipeline, wait_ms);
+                })) {
           return issue_draw_again();
         }
         current_pipeline = pipeline->pipeline.load(std::memory_order_acquire);
@@ -9822,7 +9863,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       deferred_command_buffer().CmdVkBindPipelineDeferred(
           VK_PIPELINE_BIND_POINT_GRAPHICS, current_pipeline,
           defer_bind_to_replay ? pipeline : nullptr,
-          defer_bind_to_replay ? replay_wait_ms : 0,
+          defer_bind_to_replay ? replay_wait_ms : 0, replay_wait_frame_ms,
           replay_expedite_deferred_bind);
       if (defer_bind_to_replay) {
         current_submission_has_deferred_pipelines_ = true;
@@ -13027,7 +13068,8 @@ bool VulkanCommandProcessor::AwaitQueryResolve(ReportHandle report_handle,
       return false;
     }
     if (!CanEndSubmissionImmediately()) {
-      if (cvars::occlusion_query_log) {
+      if (cvars::occlusion_query_log &&
+          pipeline_cache_->AwaitsCreationAtSubmission()) {
         XELOGI(
             "ZPD/Async: Draining Vulkan async pipeline creation for strict "
             "retirement");
@@ -14357,7 +14399,9 @@ void VulkanCommandProcessor::ExecuteAndSubmitChunkOnWorker(
   const uint64_t replay_begin_ns = FrameStatsBegin();
   {
     VulkanPipelineCache::ScopedWorkerReplay worker_replay_guard;
-    chunk.main_dcb.Execute(command_buffer.buffer, pipeline_cache_.get());
+    replay_pipeline_wait_budget_.BeginFrame(chunk.frame);
+    chunk.main_dcb.Execute(command_buffer.buffer, pipeline_cache_.get(),
+                           &replay_pipeline_wait_budget_);
   }
   if (replay_begin_ns) {
     async_worker_replay_ns_.fetch_add(FrameStatsNow() - replay_begin_ns,
@@ -14543,6 +14587,7 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
           completion_timeline_.ReserveNextSubmission();
 
       chunk.submission_index = submission_index;
+      chunk.frame = frame_current_;
       chunk.is_swap = is_swap;
       chunk.has_deferred_pipelines = current_submission_has_deferred_pipelines_;
       chunk.required_pipeline_ticket = required_pipeline_ticket;
@@ -14745,8 +14790,10 @@ bool VulkanCommandProcessor::EndSubmission(bool is_swap) {
             nullptr, 0, nullptr);
       }
       const uint64_t replay_begin_ns = FrameStatsBegin();
+      replay_pipeline_wait_budget_.BeginFrame(frame_current_);
       deferred_command_buffer().Execute(command_buffer.buffer,
-                                        pipeline_cache_.get());
+                                        pipeline_cache_.get(),
+                                        &replay_pipeline_wait_budget_);
 
       if (ts.fs_timestamp_slot != UINT32_MAX) {
         dfn.vkCmdWriteTimestamp(command_buffer.buffer,

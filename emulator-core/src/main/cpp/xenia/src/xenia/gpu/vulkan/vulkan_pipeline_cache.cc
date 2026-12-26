@@ -1534,7 +1534,7 @@ void VulkanPipelineCache::EndSubmission() {
     return;
   }
 
-  if (startup_loading_ || cvars::vulkan_async_skip_draws) {
+  if (!AwaitsCreationAtSubmission()) {
     // Fully asynchronous: never block the GPU thread on pipeline creation.
     // Deferred pipeline binds that still resolve to VK_NULL_HANDLE when the
     // command buffer is replayed drop their draws for that submission
@@ -1628,8 +1628,7 @@ uint64_t VulkanPipelineCache::PrepareAsyncSubmissionOnRecorder() {
     return 0;
   }
 
-  if (startup_loading_.load(std::memory_order_acquire) ||
-      cvars::vulkan_async_skip_draws) {
+  if (!AwaitsCreationAtSubmission()) {
     bool creation_queued;
     {
       std::lock_guard<std::mutex> lock(creation_request_lock_);
@@ -1684,8 +1683,14 @@ bool VulkanPipelineCache::IsCreatingPipelines() {
   return !creation_queue_.empty() || creation_threads_busy_ != 0;
 }
 
+bool VulkanPipelineCache::AwaitsCreationAtSubmission() const {
+  return pipeline_creation::SubmissionAwaitsCreation(
+      startup_loading_.load(std::memory_order_acquire),
+      cvars::vulkan_async_skip_draws);
+}
+
 void VulkanPipelineCache::AwaitPipelineCompletion() {
-  if (creation_threads_.empty()) {
+  if (creation_threads_.empty() || !AwaitsCreationAtSubmission()) {
     return;
   }
 
@@ -1944,9 +1949,17 @@ bool VulkanPipelineCache::WaitForPipeline(Pipeline* pipeline,
   if (real_pipeline_ready()) {
     return true;
   }
-  if (timeout_ms == 0 || creation_threads_.empty() ||
+  if (creation_threads_.empty() ||
       pipeline->creation_failed.load(std::memory_order_acquire)) {
     return real_pipeline_ready();
+  }
+  if (timeout_ms == 0) {
+    std::lock_guard<std::mutex> lock(creation_request_lock_);
+    if (!pipeline->creation_in_flight.load(std::memory_order_relaxed) &&
+        creation_queue_.PromoteToMaxPriority(pipeline, false)) {
+      creation_request_cond_.notify_one();
+    }
+    return false;
   }
   Clock::ScopedGuestTimeHold guest_time_hold(
       cvars::vulkan_hold_guest_time_on_pipeline_wait);
@@ -1956,11 +1969,9 @@ bool VulkanPipelineCache::WaitForPipeline(Pipeline* pipeline,
                                              : telemetry.host_wait,
                      HostWait::kPipelines);
   std::unique_lock<std::mutex> lock(creation_request_lock_);
-  if (!creation_queue_.empty()) {
-    creation_request_cond_.notify_one();
-  }
-  creation_done_cond_.wait_for(
-      lock, std::chrono::milliseconds(timeout_ms), [&]() {
+  pipeline_creation::PromoteAndAwait(
+      creation_queue_, pipeline, lock, creation_request_cond_,
+      creation_done_cond_, std::chrono::milliseconds(timeout_ms), [&]() {
         return real_pipeline_ready() ||
                pipeline->creation_failed.load(std::memory_order_acquire) ||
                creation_threads_shutdown_.load(std::memory_order_acquire) ||
@@ -1971,7 +1982,8 @@ bool VulkanPipelineCache::WaitForPipeline(Pipeline* pipeline,
 }
 
 VkPipeline VulkanPipelineCache::ResolvePipelineForReplay(
-    Pipeline* pipeline, uint32_t timeout_ms, bool expedite_on_replay) {
+    Pipeline* pipeline, uint32_t timeout_ms, uint32_t frame_limit_ms,
+    bool expedite_on_replay, draw_cuts::ColdPipelineWaitBudget* wait_budget) {
   if (!pipeline) {
     return VK_NULL_HANDLE;
   }
@@ -2000,7 +2012,13 @@ VkPipeline VulkanPipelineCache::ResolvePipelineForReplay(
       ExpeditePipeline(pipeline);
     }
   } else if (timeout_ms > 0) {
-    WaitForPipeline(pipeline, timeout_ms);
+    if (wait_budget) {
+      wait_budget->Await(timeout_ms, frame_limit_ms, [&](uint32_t wait_ms) {
+        return WaitForPipeline(pipeline, wait_ms);
+      });
+    } else {
+      WaitForPipeline(pipeline, timeout_ms);
+    }
   }
   return load_real_pipeline();
 }

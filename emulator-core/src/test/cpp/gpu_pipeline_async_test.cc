@@ -236,6 +236,99 @@ void TestReplayPipelineBindStateMachine() {
   GPU_ASYNC_CHECK(!unready);
 }
 
+// The body of a function, up to the closing brace at the start of a line.
+std::string FunctionBody(const std::string& source,
+                         const std::string& signature) {
+  const size_t start = source.find(signature);
+  GPU_ASYNC_CHECK(start != std::string::npos);
+  const size_t end = source.find("\n}\n", start);
+  GPU_ASYNC_CHECK(end != std::string::npos);
+  return source.substr(start, end - start);
+}
+
+// Whether all the parts are in the text, each after the previous one.
+bool HasInOrder(const std::string& text,
+                const std::vector<std::string>& parts) {
+  size_t position = 0;
+  for (const std::string& part : parts) {
+    position = text.find(part, position);
+    if (position == std::string::npos) {
+      return false;
+    }
+    position += part.size();
+  }
+  return true;
+}
+
+// v0.6.1 (#274): the use of the logic of v061_cold_pipeline_wait_test in the
+// files that need Vulkan.
+void TestColdPipelineWaitWiring(const fs::path& vk_dir) {
+  const std::string pcache_cc =
+      ReadSourceText(vk_dir / "vulkan_pipeline_cache.cc");
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(pcache_cc,
+                   "bool VulkanPipelineCache::AwaitsCreationAtSubmission()"),
+      {"return pipeline_creation::SubmissionAwaitsCreation(",
+       "startup_loading_.load(", "cvars::vulkan_async_skip_draws"}));
+  // The end of a submission, on its three paths, doesn't wait for the queue.
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(pcache_cc,
+                   "void VulkanPipelineCache::AwaitPipelineCompletion()"),
+      {"|| !AwaitsCreationAtSubmission()) {\n    return;",
+       "creation_completion_event_"}));
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(pcache_cc, "void VulkanPipelineCache::EndSubmission()"),
+      {"if (!AwaitsCreationAtSubmission()) {", "} else {",
+       "creation_completion_event_"}));
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(
+          pcache_cc,
+          "uint64_t VulkanPipelineCache::PrepareAsyncSubmissionOnRecorder()"),
+      {"if (!AwaitsCreationAtSubmission()) {", "return 0;"}));
+  // A draw with no time left in the frame promotes its pipeline, once.
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(pcache_cc, "bool VulkanPipelineCache::WaitForPipeline("),
+      {"if (timeout_ms == 0) {\n    std::lock_guard<std::mutex> lock(",
+       "PromoteToMaxPriority(pipeline, false)",
+       "creation_request_cond_.notify_one()", "return false;",
+       "pipeline_creation::PromoteAndAwait("}));
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(
+          pcache_cc,
+          "VkPipeline VulkanPipelineCache::ResolvePipelineForReplay("),
+      {"wait_budget->Await(timeout_ms, frame_limit_ms",
+       "WaitForPipeline(pipeline, wait_ms)"}));
+
+  // Each frame has its own time, while recording and on the two replay paths.
+  const std::string cp_cc =
+      ReadSourceText(vk_dir / "vulkan_command_processor.cc");
+  // The first draw of a depth-only shader waits for its own pipeline (#163).
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(cp_cc, "bool VulkanCommandProcessor::IssueDraw("),
+      {"} else if (!pixel_shader && !vertex_shader_drawn &&",
+       "replay_expedite_pipeline = true;",
+       "pipeline_wait_reason = \"first draw of a depth-only shader\";",
+       "} else if (bind_on_replay) {", "ExpeditePipeline(pipeline)"}));
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(cp_cc, "bool VulkanCommandProcessor::IssueDraw("),
+      {"draw_cuts::ColdPipelineWaitFrameLimitMs(",
+       "replay_wait_frame_ms = wait_frame_ms;",
+       "record_pipeline_wait_budget_.BeginFrame(frame_current_);",
+       "record_pipeline_wait_budget_.Await(",
+       "WaitForPipeline(pipeline, wait_ms)"}));
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(
+          cp_cc, "void VulkanCommandProcessor::ExecuteAndSubmitChunkOnWorker("),
+      {"replay_pipeline_wait_budget_.BeginFrame(chunk.frame);",
+       "chunk.main_dcb.Execute(", "&replay_pipeline_wait_budget_"}));
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(cp_cc, "bool VulkanCommandProcessor::EndSubmission("),
+      {"chunk.frame = frame_current_;",
+       "replay_pipeline_wait_budget_.BeginFrame(frame_current_);",
+       "deferred_command_buffer().Execute(",
+       "&replay_pipeline_wait_budget_"}));
+}
+
 void TestSourceInvariants(const fs::path& cpp_root) {
   const fs::path xenia_gpu = cpp_root / "xenia" / "src" / "xenia" / "gpu";
   const fs::path vk_dir = xenia_gpu / "vulkan";
@@ -304,6 +397,8 @@ void TestSourceInvariants(const fs::path& cpp_root) {
       ReadSourceText(vk_dir / "vulkan_render_target_cache.cc");
   GPU_ASYNC_CHECK(rtc_cc.find("IsProprietaryMaliDriver(") !=
                   std::string::npos);
+
+  TestColdPipelineWaitWiring(vk_dir);
 }
 
 }  // namespace

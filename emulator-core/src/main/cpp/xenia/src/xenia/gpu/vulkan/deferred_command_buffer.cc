@@ -110,8 +110,9 @@ void DeferredCommandBuffer::EndSegment() {
   active_segment_placeholder_ = kNoSegmentPlaceholder;
 }
 
-void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer,
-                                    VulkanPipelineCache* pipeline_cache) {
+void DeferredCommandBuffer::Execute(
+    VkCommandBuffer command_buffer, VulkanPipelineCache* pipeline_cache,
+    draw_cuts::ColdPipelineWaitBudget* pipeline_wait_budget) {
 #if XE_GPU_FINE_GRAINED_DRAW_SCOPES
   SCOPE_profile_cpu_f("gpu");
 #endif  // XE_GPU_FINE_GRAINED_DRAW_SCOPES
@@ -121,13 +122,15 @@ void DeferredCommandBuffer::Execute(VkCommandBuffer command_buffer,
   }
   bool guest_graphics_pipeline_unready = false;
   ExecuteStream(command_buffer, command_stream_.data(), command_stream_size_,
-                guest_graphics_pipeline_unready, pipeline_cache);
+                guest_graphics_pipeline_unready, pipeline_cache,
+                pipeline_wait_budget);
 }
 
 void DeferredCommandBuffer::ExecuteStream(
     VkCommandBuffer command_buffer, const uintmax_t* stream,
     size_t stream_remaining, bool& guest_graphics_pipeline_unready,
-    VulkanPipelineCache* pipeline_cache) {
+    VulkanPipelineCache* pipeline_cache,
+    draw_cuts::ColdPipelineWaitBudget* pipeline_wait_budget) {
   const ui::vulkan::VulkanDevice::Functions& dfn =
       command_processor_.GetVulkanDevice()->functions();
   const bool count_replay = cvars::vulkan_replay_stats;
@@ -312,7 +315,8 @@ void DeferredCommandBuffer::ExecuteStream(
         if (args.pipeline_slot != nullptr && pipeline_cache != nullptr) {
           resolved_pipeline = pipeline_cache->ResolvePipelineForReplay(
               static_cast<VulkanPipelineCache::Pipeline*>(args.pipeline_slot),
-              args.replay_wait_ms, args.expedite_on_replay);
+              args.replay_wait_ms, args.replay_wait_frame_ms,
+              args.expedite_on_replay, pipeline_wait_budget);
         }
         if (EvaluateReplayPipelineBind(args.pipeline_slot != nullptr,
                                        resolved_pipeline != VK_NULL_HANDLE,
@@ -784,7 +788,7 @@ void DeferredCommandBuffer::ExecuteStream(
           ExecuteStream(command_buffer,
                         segment_stream_.data() + args.start_elements,
                         args.size_elements, guest_graphics_pipeline_unready,
-                        pipeline_cache);
+                        pipeline_cache, pipeline_wait_budget);
         }
       } break;
 

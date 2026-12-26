@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -949,6 +950,61 @@ inline bool ShouldBoundedWaitColdPipeline(bool has_pixel_shader,
   return (has_pixel_shader && normalized_color_mask != 0u) ||
          (!has_pixel_shader && !vertex_shader_drawn);
 }
+
+// Limit of the bounded waits of a frame for a draw that waits, 0 for none. The
+// first draw of a depth-only vertex shader has none: a shadow map rendered only
+// once would stay without it for good.
+inline uint32_t ColdPipelineWaitFrameLimitMs(bool has_pixel_shader,
+                                             bool vertex_shader_drawn,
+                                             uint32_t frame_limit_ms) {
+  return !has_pixel_shader && !vertex_shader_drawn ? 0u : frame_limit_ms;
+}
+
+// Time spent in the bounded waits for cold pipelines in a frame, which add up as
+// each draw waits for its own. Not thread-safe: one for each thread that waits.
+class ColdPipelineWaitBudget {
+ public:
+  void BeginFrame(uint64_t frame) {
+    if (frame_ != frame) {
+      frame_ = frame;
+      spent_ns_ = 0;
+    }
+  }
+
+  uint32_t AllowedWaitMs(uint32_t wait_ms, uint32_t frame_limit_ms) const {
+    if (!frame_limit_ms) {
+      return wait_ms;
+    }
+    const uint64_t limit_ns = uint64_t(frame_limit_ms) * 1000000u;
+    return spent_ns_ >= limit_ns
+               ? 0u
+               : uint32_t(std::min<uint64_t>(
+                     wait_ms, (limit_ns - spent_ns_) / 1000000u));
+  }
+
+  // Calls wait(milliseconds), with 0 if the frame has no time left, and returns
+  // its result.
+  template <typename Wait, typename NowNs>
+  bool Await(uint32_t wait_ms, uint32_t frame_limit_ms, Wait&& wait,
+             NowNs&& now_ns) {
+    const uint64_t begin_ns = now_ns();
+    const bool ready = wait(AllowedWaitMs(wait_ms, frame_limit_ms));
+    spent_ns_ += now_ns() - begin_ns;
+    return ready;
+  }
+  template <typename Wait>
+  bool Await(uint32_t wait_ms, uint32_t frame_limit_ms, Wait&& wait) {
+    return Await(wait_ms, frame_limit_ms, std::forward<Wait>(wait), []() {
+      return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count());
+    });
+  }
+
+ private:
+  uint64_t frame_ = UINT64_MAX;
+  uint64_t spent_ns_ = 0;
+};
 
 // VK_KHR_push_descriptor driver blacklist + Eden maxPushDescriptors clamp.
 constexpr uint32_t kMaxPushDescriptorsClamp = 32u;
@@ -2538,6 +2594,7 @@ class VulkanCommandProcessor final : public CommandProcessor {
     DeferredCommandBuffer setup_dcb;
     DeferredCommandBuffer main_dcb;
     uint64_t submission_index = 0;
+    uint64_t frame = 0;
     bool is_swap = false;
     bool has_deferred_pipelines = false;
     uint64_t required_pipeline_ticket = 0;
@@ -2557,6 +2614,11 @@ class VulkanCommandProcessor final : public CommandProcessor {
   std::thread submit_worker_thread_;
   bool async_submit_worker_active_ = false;
   bool current_submission_has_deferred_pipelines_ = false;
+  // Of the command thread, while recording.
+  draw_cuts::ColdPipelineWaitBudget record_pipeline_wait_budget_;
+  // Of the thread replaying: the submit worker, or the command thread while
+  // there is no worker (it's drained and joined, or started, in between).
+  draw_cuts::ColdPipelineWaitBudget replay_pipeline_wait_budget_;
   std::atomic<int32_t> desired_submit_worker_nice_{-10};
   std::atomic<uint64_t> async_worker_replay_ns_{0};
   std::vector<VkSemaphore> worker_wait_semaphores_;

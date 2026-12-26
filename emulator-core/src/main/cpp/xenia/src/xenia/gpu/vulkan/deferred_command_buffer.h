@@ -25,6 +25,11 @@
 
 namespace xe {
 namespace gpu {
+
+namespace draw_cuts {
+class ColdPipelineWaitBudget;
+}  // namespace draw_cuts
+
 namespace vulkan {
 
 class VulkanCommandProcessor;
@@ -36,8 +41,12 @@ class DeferredCommandBuffer {
                         size_t initial_size_bytes = 1024 * 1024);
 
   void Reset();
-  void Execute(VkCommandBuffer command_buffer,
-               VulkanPipelineCache* pipeline_cache = nullptr);
+  // pipeline_wait_budget: of the thread executing, for the bounded waits for
+  // the deferred pipelines.
+  void Execute(
+      VkCommandBuffer command_buffer,
+      VulkanPipelineCache* pipeline_cache = nullptr,
+      draw_cuts::ColdPipelineWaitBudget* pipeline_wait_budget = nullptr);
   bool empty() const { return command_stream_size_ == 0; }
 
   // render_pass_begin->pNext of all barriers must be null.
@@ -127,6 +136,7 @@ class DeferredCommandBuffer {
                                  VkPipeline pipeline_at_record,
                                  void* pipeline_slot = nullptr,
                                  uint32_t replay_wait_ms = 0,
+                                 uint32_t replay_wait_frame_ms = 0,
                                  bool expedite_on_replay = false) {
     auto& args = *reinterpret_cast<ArgsVkBindPipelineDeferred*>(WriteCommand(
         Command::kVkBindPipelineDeferred, sizeof(ArgsVkBindPipelineDeferred)));
@@ -135,6 +145,7 @@ class DeferredCommandBuffer {
     args.pipeline = pipeline_at_record;
     args.pipeline_slot = pipeline_slot;
     args.replay_wait_ms = replay_wait_ms;
+    args.replay_wait_frame_ms = replay_wait_frame_ms;
     args.expedite_on_replay = expedite_on_replay;
   }
 
@@ -1100,6 +1111,8 @@ class DeferredCommandBuffer {
     // vulkan_async_pipeline_bind_on_replay is enabled (nullptr in legacy mode).
     void* pipeline_slot;
     uint32_t replay_wait_ms;
+    // Limit of the waits of the frame for this one, 0 if it has none.
+    uint32_t replay_wait_frame_ms;
     bool expedite_on_replay;
   };
 
@@ -1434,7 +1447,8 @@ class DeferredCommandBuffer {
   void ExecuteStream(VkCommandBuffer command_buffer, const uintmax_t* stream,
                      size_t stream_remaining,
                      bool& guest_graphics_pipeline_unready,
-                     VulkanPipelineCache* pipeline_cache);
+                     VulkanPipelineCache* pipeline_cache,
+                     draw_cuts::ColdPipelineWaitBudget* pipeline_wait_budget);
 
  public:
   // Shrinks the last recorded begin-pass render area to the union of the
