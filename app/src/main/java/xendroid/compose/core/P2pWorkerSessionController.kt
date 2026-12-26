@@ -7,7 +7,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import xendroid.compose.sessions.SessionRun
 import java.io.File
@@ -17,6 +19,9 @@ import java.io.File
  */
 object StagedP2pWorkerStore {
     private const val FILE_NAME = "p2p_worker_session.json"
+
+    /** The room the game's process is in: only it writes this one, so a room staged meanwhile is never overwritten. */
+    private const val JOINED_FILE = "p2p_worker_joined.json"
 
     data class WorkerSession(
         val baseUrl: String,
@@ -36,13 +41,18 @@ object StagedP2pWorkerStore {
         }
     }
 
-    private fun fileFor(context: Context): File =
-        File(context.applicationContext.filesDir, FILE_NAME)
+    private fun fileFor(context: Context, name: String = FILE_NAME): File =
+        File(context.applicationContext.filesDir, name)
 
     private val leaving = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** False when the session is not on disk: the game would open outside the room. */
-    fun save(context: Context, session: WorkerSession): Boolean = runCatching {
+    fun save(context: Context, session: WorkerSession): Boolean {
+        val replaced = replacedRoom(load(context), session, read(fileFor(context, JOINED_FILE))?.first) { it.token }
+        return write(fileFor(context), session, null).also { saved -> if (saved) replaced?.let(::leave) }
+    }
+
+    private fun write(file: File, session: WorkerSession, pid: Int?): Boolean = runCatching {
         val json = buildJsonObject {
             put("base_url", session.baseUrl.trim())
             put("room", SystemLink.normalizeRoomCode(session.room))
@@ -51,8 +61,9 @@ object StagedP2pWorkerStore {
             put("virtual_ip", session.virtualIp)
             put("is_host", session.isHost)
             put("title_id", session.titleId)
+            pid?.let { put("pid", it) }
         }.toString()
-        replaceFileText(fileFor(context), json)
+        replaceFileText(file, json)
     }.getOrDefault(false)
 
     /**
@@ -64,8 +75,10 @@ object StagedP2pWorkerStore {
         leaving.launch { P2pSignalingClient().leaveRoom(session.baseUrl, session.room, session.token) }
     }
 
-    fun load(context: Context): WorkerSession? = runCatching {
-        val file = fileFor(context)
+    fun load(context: Context): WorkerSession? = read(fileFor(context))?.first
+
+    /** The session in [file] and the process it says is in the room (0 when it says none). */
+    private fun read(file: File): Pair<WorkerSession, Int>? = runCatching {
         if (!file.exists()) return null
         val obj = Json.parseToJsonElement(file.readText(Charsets.UTF_8)).jsonObject
         val baseUrl = obj.jStr("base_url")
@@ -83,21 +96,36 @@ object StagedP2pWorkerStore {
             virtualIp = obj.jStr("virtual_ip"),
             isHost = obj.jBool("is_host", false),
             titleId = obj.jStr("title_id"),
-        )
+        ) to (obj["pid"]?.jsonPrimitive?.intOrNull ?: 0)
     }.getOrNull()
 
     fun clear(context: Context) {
         runCatching { fileFor(context).delete() }
     }
 
-    /** A game that crashed or was killed could not leave its room: done here for the runs just found [dead]. */
-    fun leaveAfter(context: Context, dead: List<SessionRun>) {
-        if (dead.isEmpty()) return
-        val session = load(context) ?: return
-        if (!roomOfDeadGame(fileFor(context).lastModified(), session::isFor, dead)) return
-        clear(context)
-        leave(session)
+    /** From the game's process [pid], as it enters the room; [clearJoined] as it leaves. */
+    fun markJoined(context: Context, session: WorkerSession, pid: Int): Boolean =
+        write(fileFor(context, JOINED_FILE), session, pid)
+
+    fun clearJoined(context: Context) {
+        runCatching { fileFor(context, JOINED_FILE).delete() }
     }
+
+    /** A game that crashed or was killed could not leave its room: done from the app or the next game, with the runs just found [dead]. */
+    fun leaveAfter(context: Context, dead: List<SessionRun>, alive: (Int) -> Boolean) {
+        fun joinedNow() = read(fileFor(context, JOINED_FILE))?.let { (session, pid) -> JoinedRoom(session, pid) }
+        val joined = joinedNow()
+        // Its time after it: a room staged between the two only looks newer, and is kept.
+        val staged = load(context)
+        val rooms = roomsOfDeadGames(joined, alive, staged, stagedAt(context), dead, { it.token }, WorkerSession::isFor)
+        // What was written meanwhile is another room's.
+        if (joined != null && joined.session in rooms.leave && joinedNow() == joined) clearJoined(context)
+        if (rooms.unstage && load(context) == staged) clear(context)
+        rooms.leave.forEach(::leave)
+    }
+
+    /** When the staged room was written, 0 with none. */
+    fun stagedAt(context: Context): Long = fileFor(context).lastModified()
 }
 
 /**

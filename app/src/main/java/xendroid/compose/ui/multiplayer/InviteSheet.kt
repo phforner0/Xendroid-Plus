@@ -160,7 +160,10 @@ private fun InviteSession(
             val args = if (disablePatches) vm.launchArgs(LaunchOptions(noPatches = true)) else emptyList()
             EmuProcessLink.killStaleEmu(context)
             // A killed game never cleared its room, and the new one would rejoin it.
-            if (invite !is SystemLink.JoinInvite.WorkerRoom) StagedP2pWorkerStore.clear(context)
+            if (invite !is SystemLink.JoinInvite.WorkerRoom) {
+                StagedP2pWorkerStore.load(context)?.let(StagedP2pWorkerStore::leave)
+                StagedP2pWorkerStore.clear(context)
+            }
             context.startActivity(vm.buildLaunchIntent(game, args))
         }
     }

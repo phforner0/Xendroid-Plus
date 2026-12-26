@@ -12,10 +12,11 @@ object SessionRuns {
     fun store(): SessionRunStore = SessionRunStore(File(Application.get_internal_data_dir(), "session-runs"),
         gpuReport = { File(xendroid.compose.Utils.get_storage_root_path(), GpuLossReport.FILE_NAME) })
 
-    /** From the app's own process: closes the runs of games that died, and leaves the online room of one of them. */
+    /** Closes the runs of games that died, and leaves the online room of one of them. */
     fun closeDead(context: Context) {
         val dead = store().reconcile(fates(context))
-        xendroid.compose.core.StagedP2pWorkerStore.leaveAfter(context, dead)
+        // Asked again: a game may have opened, and entered its room, since.
+        xendroid.compose.core.StagedP2pWorkerStore.leaveAfter(context, dead) { fates(context)(it).alive }
     }
 
     /** Model and versions for a shared run report; no serials or other identifiers. */
@@ -50,15 +51,16 @@ object SessionRuns {
      */
     fun fates(context: Context): (Int) -> ProcessFate {
         val manager = context.getSystemService(ActivityManager::class.java)
-        val alive = runCatching {
+        // Looked at when first asked, with the runs already read: a game that opened meanwhile is not taken for dead.
+        val alive by lazy { runCatching {
             manager.runningAppProcesses.orEmpty().filter { it.processName.endsWith(":emu") }.map { it.pid }.toSet()
-        }.getOrDefault(emptySet())
-        val exits: Map<Int, ApplicationExitInfo> = if (Build.VERSION.SDK_INT >= 30) {
+        }.getOrDefault(emptySet()) }
+        val exits: Map<Int, ApplicationExitInfo> by lazy { if (Build.VERSION.SDK_INT >= 30) {
             runCatching {
                 manager.getHistoricalProcessExitReasons(null, 0, 32)
                     .filter { it.processName.endsWith(":emu") }.associateBy { it.pid }
             }.getOrDefault(emptyMap())
-        } else emptyMap()
+        } else emptyMap() }
         return { pid ->
             if (pid in alive) ProcessFate(alive = true)
             else exits[pid]?.let { describe(it) } ?: ProcessFate(alive = false)

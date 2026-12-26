@@ -663,6 +663,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var bridgeJob: kotlinx.coroutines.Job? = null
     @Volatile private var workerCoordinator: xendroid.compose.core.P2pWorkerCoordinator? = null
     private var workerToken: String? = null
+    /** When this game's screen was created: a room staged later is not for it unless it enters it. */
+    private val createdAt = System.currentTimeMillis()
     private val presentationState = mutableStateOf(PresentationState())
     private val fgGovernor = xendroid.compose.core.FrameGenerationGovernor()
     private val fgBudgetLabel = mutableStateOf<String?>(null)
@@ -1036,11 +1038,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             // run starts. Frontend-only launches never start the main process to do it.
             runId = withContext(Dispatchers.IO) {
                 runCatching {
-                    val runs = xendroid.compose.sessions.SessionRuns.store()
-                    runs.reconcile(xendroid.compose.sessions.SessionRuns.fates(applicationContext))
-                    runs.begin(origin, gameUri, BuildConfig.VERSION_NAME, Process.myPid(),
-                        // An online room may open it without its patches: not how the game is set, either.
-                        oneTime = oneTimeStart || xendroid.compose.core.LaunchOptions.withoutPatches(acceptedLaunchArgs)).runId
+                    // Before this game looks for its room: the one a dead game was in is not for it.
+                    xendroid.compose.sessions.SessionRuns.closeDead(applicationContext)
+                    xendroid.compose.sessions.SessionRuns.store().begin(origin, gameUri, BuildConfig.VERSION_NAME, Process.myPid(),
+                        oneTime = notAsSet).runId
                 }.onFailure { Log.w(TAG, "Session run record unavailable", it) }.getOrNull()
             }
             recordEvent("boot", "run started", flush = true)
@@ -1420,6 +1421,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             acceptOffer = { offer -> liveNetworkMutex.withLock { session.acceptPeerOffer(offer) } },
             applyAnswer = { answer -> liveNetworkMutex.withLock { session.applyRemoteSignal(answer) } },
         )
+        if (workerStop.get()) return
+        // Should this process die in the room, the app's leaves it.
+        xendroid.compose.core.StagedP2pWorkerStore.markJoined(applicationContext, stagedWorker, Process.myPid())
         val replaced = withContext(Dispatchers.Main) {
             // Asked again for the room it is already in: leaving that one would be leaving this.
             if (workerToken == stagedWorker.token) return@withContext null
@@ -1456,6 +1460,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var undoingTrial = false
     /** Started with options for this time only. */
     private val oneTimeStart: Boolean get() = !intent?.getStringArrayExtra(EXTRA_ONCE_ARGS).isNullOrEmpty() || intent?.getStringExtra(EXTRA_CHOSEN_ARGS) != null
+
+    /** [oneTimeStart], or without its patches for an online room: this run is not how the game is set. */
+    private val notAsSet: Boolean get() = oneTimeStart || xendroid.compose.core.LaunchOptions.withoutPatches(acceptedLaunchArgs)
 
     /** Leaves the way [GameExit] says for [origin]; the process ends in onDestroy. */
     private fun leave() {
@@ -2050,8 +2057,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }.getOrNull()
 
         // A file the core did not take says nothing of the change being tested, nor does a game that opened with it before
-        // or one started with options for this time only.
-        val trial = titleId?.takeIf { runId != null && !oneTimeStart && !xendroid.compose.sessions.SessionAdvice.fileFailed(launchFailure) }?.let {
+        // or one that did not run as it is set.
+        val trial = titleId?.takeIf { runId != null && !notAsSet && !xendroid.compose.sessions.SessionAdvice.fileFailed(launchFailure) }?.let {
             runCatching {
                 val store = xendroid.compose.sessions.GameHelps.store(applicationContext)
                 store.reconcile(it).active?.takeIf { entry -> !entry.openedWith && entry.id in store.undoable(it) }
@@ -3822,15 +3829,19 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         // The room the loop is in, and one staged that it never took (the game did not open): the process
         // dies below, so they are left on a thread joined with a deadline.
         val coordinator = workerCoordinator.also { workerCoordinator = null }
-        val unclaimed = xendroid.compose.core.unclaimedRoom(
-            xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext), workerToken) { it.token }
+        val staged = xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext)?.takeIf {
+            xendroid.compose.core.stagedGoesWithGame(it.token, workerToken,
+                xendroid.compose.core.StagedP2pWorkerStore.stagedAt(applicationContext), createdAt)
+        }
+        val unclaimed = xendroid.compose.core.unclaimedRoom(staged, workerToken) { it.token }
         val p2pLeaveThread = xendroid.compose.core.leaveOnThread(listOfNotNull(
             coordinator?.let { joined -> suspend { joined.leave(); Unit } },
             unclaimed?.let { room ->
                 suspend { xendroid.compose.core.P2pSignalingClient().leaveRoom(room.baseUrl, room.room, room.token); Unit }
             },
         ), 800L)
-        xendroid.compose.core.StagedP2pWorkerStore.clear(applicationContext)
+        if (staged != null) xendroid.compose.core.StagedP2pWorkerStore.clear(applicationContext)
+        xendroid.compose.core.StagedP2pWorkerStore.clearJoined(applicationContext)
         xendroid.compose.core.LiveP2pBridgeStore.clearIfPid(applicationContext, android.os.Process.myPid())
         gameModeSignal.update(xendroid.compose.core.GamePhase.NONE)
         runCatching { multicastLock?.release() }

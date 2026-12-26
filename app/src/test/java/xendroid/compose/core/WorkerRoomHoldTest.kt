@@ -154,17 +154,53 @@ class WorkerRoomHoldTest {
         assertFalse(thread.isAlive)
     }
 
-    @Test fun aGameThatDiedLeavesTheRoomItWasIn() {
-        fun dead(lastSeenAt: Long, titleId: String?) = SessionRun(runId = "r", state = RunState.FAILED, launchSource = "library",
-            gamePath = "/g.iso", buildVersion = "v", pid = 1, startedAt = 1_000, titleId = titleId, lastSeenAt = lastSeenAt)
-        val room = StagedP2pWorkerStore.WorkerSession("https://h", "ABCD", "p", "t", "", false, titleId = "4D5307F1")
-        fun gone(stagedAt: Long, vararg runs: SessionRun) = roomOfDeadGame(stagedAt, room::isFor, runs.toList())
-        assertTrue("it fell while opening, before it said what it was", gone(900, dead(1_000, null)))
-        assertTrue("joined with the game running", gone(5_000, dead(6_000, "4D5307F1")))
-        assertFalse("staged after it was gone: for the next one", gone(6_001, dead(6_000, "4D5307F1")))
-        assertFalse("the room of another game", gone(900, dead(6_000, "454109BA")))
-        assertFalse("no game died", gone(900))
-        assertFalse("no file", gone(0, dead(6_000, "4D5307F1")))
+    private fun room(token: String, titleId: String = "") =
+        StagedP2pWorkerStore.WorkerSession("https://h", "ABCD", "p", token, "", false, titleId)
+    private fun dead(startedAt: Long, titleId: String?) = SessionRun(runId = "r", state = RunState.FAILED, launchSource = "library",
+        gamePath = "/g.iso", buildVersion = "v", pid = 1, startedAt = startedAt, titleId = titleId, lastSeenAt = startedAt + 60_000)
+    private fun after(joined: StagedP2pWorkerStore.WorkerSession?, staged: StagedP2pWorkerStore.WorkerSession?, stagedAt: Long, vararg runs: SessionRun) =
+        roomsOfDeadGames(joined?.let { JoinedRoom(it, 1) }, { it == 2 }, staged, stagedAt, runs.toList(), { it.token }, StagedP2pWorkerStore.WorkerSession::isFor)
+            .let { it.leave.map { room -> room.token } to it.unstage }
+
+    @Test fun aGameThatFellWhileOpeningLeavesTheRoomStagedForIt() {
+        val staged = room("a", "4D5307F1")
+        assertEquals("before it said what it was", listOf("a") to true, after(null, staged, 900, dead(1_000, null)))
+        assertEquals(listOf("a") to true, after(null, staged, 900, dead(1_000, "4D5307F1")))
+        assertEquals("the room of another game", emptyList<String>() to false, after(null, staged, 900, dead(1_000, "454109BA")))
+        assertEquals("no game died", emptyList<String>() to false, after(null, staged, 900))
+        assertEquals("nothing staged", emptyList<String>() to false, after(null, null, 0, dead(1_000, null)))
+    }
+
+    @Test fun aGameThatDiedInItsRoomLeavesIt() {
+        // An invite taken with the game open: staged long after its start.
+        assertEquals(listOf("a") to true, after(room("a"), room("a"), 50_000, dead(1_000, "4D5307F1")))
+        // Its run was closed already, by the game opened next.
+        assertEquals(listOf("a") to true, after(room("a"), room("a"), 50_000))
+    }
+
+    @Test fun aRoomMadeWhileAGameRanIsKeptForTheNextOne() {
+        assertEquals(emptyList<String>() to false, after(null, room("b"), 50_000, dead(1_000, "4D5307F1")))
+        assertEquals("the game was in another one", listOf("a") to false, after(room("a"), room("b"), 50_000, dead(1_000, "4D5307F1")))
+    }
+
+    @Test fun aRoomStagedOverAnotherLeavesTheOneNobodyTook() {
+        assertEquals("a", replacedRoom("a", "b", null) { it })
+        assertEquals("a", replacedRoom("a", "b", "c") { it })
+        assertEquals("a game is in it, and leaves it itself", null, replacedRoom("a", "b", "a") { it })
+        assertEquals("the same, saved again", null, replacedRoom("a", "a", null) { it })
+        assertEquals(null, replacedRoom<String>(null, "b", null) { it })
+    }
+
+    @Test fun aGameThatClosesDropsOnlyItsRoom() {
+        assertTrue("staged for it", stagedGoesWithGame("a", null, 900, 1_000))
+        assertTrue("an invite it entered while open", stagedGoesWithGame("a", "a", 50_000, 1_000))
+        assertFalse("made for the game opened next", stagedGoesWithGame("b", null, 50_000, 1_000))
+        assertFalse("made while it was in another", stagedGoesWithGame("b", "a", 50_000, 1_000))
+    }
+
+    @Test fun aGameStillRunningKeepsItsRoom() {
+        val kept = roomsOfDeadGames(JoinedRoom("a", 2), { it == 2 }, "a", 900, listOf(dead(1_000, null)), { it }, { _, _ -> true })
+        assertEquals(DeadGameRooms<String>(emptyList(), unstage = false), kept)
     }
 
     @Test fun aFileIsWrittenAndReplaced() {

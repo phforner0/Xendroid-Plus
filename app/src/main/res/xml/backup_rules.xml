@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Android's own backup (Android 11 and older): everything as before, except the secrets the
-     player typed in (SecretStore), which stay on this device. -->
+     player typed in (SecretStore), which stay on this device, and the online room it is in. -->
 <full-backup-content>
     <exclude domain="sharedpref" path="secrets.xml" />
+    <exclude domain="file" path="p2p_worker_session.json" />
+    <exclude domain="file" path="p2p_worker_joined.json" />
 </full-backup-content>

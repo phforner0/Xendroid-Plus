@@ -26,11 +26,41 @@ internal fun replaceFileText(target: File, text: String): Boolean {
 fun <R> unclaimedRoom(staged: R?, joined: String?, tokenOf: (R) -> String): R? = staged?.takeIf { tokenOf(it) != joined }
 
 /**
- * Whether a room staged at [stagedAt] belonged to a game that died without leaving it, among the runs just found
- * dead: one staged after the last sign of the game waits for the next one.
+ * Whether the staged room goes with the game now closing: the one it is in ([joined] is its token), or one staged
+ * before it started. One made while it ran, for the game opened next, is not its to drop.
  */
-fun roomOfDeadGame(stagedAt: Long, isFor: (String?) -> Boolean, dead: List<SessionRun>): Boolean =
-    stagedAt > 0 && dead.any { stagedAt <= it.lastSeenAt && isFor(it.titleId) }
+fun stagedGoesWithGame(token: String, joined: String?, stagedAt: Long, startedAt: Long): Boolean =
+    token == joined || stagedAt <= startedAt
+
+/** The room to leave when another is staged over it: nobody will take it now, unless a game is in it ([joined]). */
+fun <R> replacedRoom(staged: R?, next: R, joined: R?, tokenOf: (R) -> String): R? =
+    staged?.takeIf { tokenOf(it) != tokenOf(next) && tokenOf(it) != joined?.let(tokenOf) }
+
+/** A room a game's process entered, on record until it leaves by itself. */
+data class JoinedRoom<R>(val session: R, val pid: Int)
+
+/** The rooms to leave for games that died without doing it, and whether the staged file goes too. */
+data class DeadGameRooms<R>(val leave: List<R>, val unstage: Boolean)
+
+/**
+ * The room of a game whose process is gone ([joined]), and the one staged at [stagedAt] when a run just found dead
+ * started after it: that game fell before it entered. One staged while a game ran, and that it did not enter, waits
+ * for the next game.
+ */
+fun <R> roomsOfDeadGames(
+    joined: JoinedRoom<R>?,
+    alive: (Int) -> Boolean,
+    staged: R?,
+    stagedAt: Long,
+    dead: List<SessionRun>,
+    tokenOf: (R) -> String,
+    isFor: (R, String?) -> Boolean,
+): DeadGameRooms<R> {
+    val left = joined?.takeIf { !alive(it.pid) }?.session
+    val same = staged != null && joined != null && tokenOf(staged) == tokenOf(joined.session)
+    val fell = staged != null && !same && stagedAt > 0 && dead.any { stagedAt <= it.startedAt && isFor(staged, it.titleId) }
+    return DeadGameRooms(listOfNotNull(left, staged.takeIf { fell }), unstage = fell || same && left != null)
+}
 
 /** The session to leave for the room a screen knows by [token]: the staged one, which has the server it was joined on. */
 fun <R> sessionToLeave(staged: R?, token: String, tokenOf: (R) -> String, fallback: () -> R?): R? =
