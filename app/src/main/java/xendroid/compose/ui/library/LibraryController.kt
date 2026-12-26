@@ -165,6 +165,7 @@ fun LibraryController(
     val nav = LocalXdNavigator.current
     val swap = LocalSwapConfirm.current
     val carousel = remember { FocusRequester() }
+    var focusInside by remember { mutableStateOf(false) }
     val shiftTab: (Int) -> Unit = { d ->
         val i = tabs.indexOf(current)
         onTab(tabs[Math.floorMod(i + d, tabs.size)])
@@ -174,6 +175,7 @@ fun LibraryController(
     WithCoverColors(colors?.dyn, colors?.accent) {
         val c = Xd.colors
         CFrame(
+            modifier = Modifier.onFocusChanged { focusInside = it.hasFocus },
             art = art?.model,
             area = XdArea.GAMES,
             hints = listOf(
@@ -274,17 +276,24 @@ fun LibraryController(
             }
         }
     }
-    // Focus after the first frame and again when the window regains focus (an Android window
-    // takes focus after the first composition, and the controller keys only reach CFrame while
-    // something inside it is focused; an empty tab keeps a focusable empty state for this).
+    // Focus after the first frame of a tab (an empty one keeps a focusable empty state for this).
+    LaunchedEffect(current, games.isNotEmpty()) {
+        withFrameNanos { }
+        runCatching { carousel.requestFocus() }
+    }
+    // An Android window takes focus after the first composition, and the controller keys only reach
+    // CFrame while something inside it is focused. A window coming back from a sheet leaves the
+    // focus where it was.
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    LaunchedEffect(current, games.isNotEmpty(), windowFocused) {
-        if (windowFocused) { withFrameNanos { }; runCatching { carousel.requestFocus() } }
+    LaunchedEffect(windowFocused) {
+        if (windowFocused) { withFrameNanos { }; if (!focusInside) runCatching { carousel.requestFocus() } }
     }
     if (searching) SearchSheet(data, artOf, onDismiss = { searching = false }, onTab = onTab, onSort = onSort) { g, filter ->
         searching = false
         onTab(filter)
         onFocusedId(g.stableId)
+        // A plays the chosen game: the search button behind the sheet still had the focus.
+        runCatching { carousel.requestFocus() }
     }
 }
 
