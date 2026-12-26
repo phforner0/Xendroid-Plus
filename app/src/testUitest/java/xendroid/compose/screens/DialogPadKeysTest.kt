@@ -3,32 +3,30 @@ package xendroid.compose.screens
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
-import xendroid.compose.R
-import xendroid.compose.data.GameCollection
 import xendroid.compose.sessions.RunEventLog
-import xendroid.compose.shots.Fixture
 import xendroid.compose.shots.Phone
 import xendroid.compose.shots.ShotApp
 import xendroid.compose.shots.app
 import xendroid.compose.ui.design.InputMode
 import xendroid.compose.ui.design.LocalSwapConfirm
-import xendroid.compose.ui.library.CollectionsDialog
-import xendroid.compose.ui.library.CompatibilityRatingDialog
+import xendroid.compose.ui.design.XdAlertDialog
 import xendroid.compose.ui.library.RunTimelineDialog
-import xendroid.compose.ui.settings.CommunityShareDialog
 
 /**
  * With A and B swapped, the Material dialogs take them as the sheets do: a Dialog's window does not
@@ -62,40 +60,24 @@ class DialogPadKeysTest {
         compose.waitForIdle()
     }
 
-    private fun text(id: Int) = Fixture.context.getString(id)
-
     @Test fun aCancelsTheRunTimelineWhenSwapped() {
         open(swap = true) { RunTimelineDialog(RunEventLog(), onDismiss = { closed++ }) }
         pad(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(1, closed)
     }
 
-    @Test fun aCancelsTheRatingWhenSwapped() {
-        open(swap = true) { CompatibilityRatingDialog(current = null, onDismiss = { closed++ }, onSave = { _, _ -> }) }
-        pad(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(1, closed)
-    }
-
-    @Test fun aCancelsTheCommunityShareWhenSwapped() {
+    /**
+     * A confirmation over a dialog is a window of its own: A closes only that one. Plain dialogs, as
+     * a text field in Material's AlertDialog never goes idle under Robolectric.
+     */
+    @Test fun aCancelsOnlyTheTopDialogWhenSwapped() {
+        var confirming by mutableStateOf(true)
         open(swap = true) {
-            CommunityShareDialog("https://community.example", draftOf = { _, _, _ -> null },
-                onShare = { _, _, _ -> }, onDismiss = { closed++ })
+            XdAlertDialog(onDismissRequest = { closed++ }, confirmButton = {}, text = { Text("Collections") })
+            if (confirming) XdAlertDialog(onDismissRequest = { confirming = false }, confirmButton = {}, text = { Text("Delete?") })
         }
         pad(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(1, closed)
-    }
-
-    /** The confirmation over the collections is a window of its own: A closes it and deletes nothing. */
-    @Test fun aCancelsOnlyTheDeleteConfirmationWhenSwapped() {
-        var deleted = 0
-        open(swap = true) {
-            CollectionsDialog("Halo 3", "halo", listOf(GameCollection("Shooters", emptyList())),
-                onSetMember = { _, _ -> }, onCreate = {}, onDelete = { deleted++ }, onDismiss = { closed++ })
-        }
-        compose.onNodeWithText(text(R.string.common_delete)).performClick()
-        compose.waitForIdle()
-        pad(KeyEvent.KEYCODE_BUTTON_A)
-        assertEquals(0, deleted)
+        assertFalse(confirming)
         assertEquals(0, closed)
         pad(KeyEvent.KEYCODE_BUTTON_A)
         assertEquals(1, closed)
