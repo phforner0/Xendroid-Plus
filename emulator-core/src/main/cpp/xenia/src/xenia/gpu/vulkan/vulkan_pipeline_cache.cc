@@ -2011,14 +2011,13 @@ VkPipeline VulkanPipelineCache::ResolvePipelineForReplay(
     } else {
       ExpeditePipeline(pipeline);
     }
-  } else if (timeout_ms > 0) {
-    if (wait_budget) {
-      wait_budget->Await(timeout_ms, frame_limit_ms, [&](uint32_t wait_ms) {
-        return WaitForPipeline(pipeline, wait_ms);
-      });
-    } else {
-      WaitForPipeline(pipeline, timeout_ms);
-    }
+  } else if (wait_budget) {
+    wait_budget->Await(timeout_ms, frame_limit_ms, [&](uint32_t wait_ms) {
+      return WaitForPipeline(pipeline, wait_ms);
+    });
+  } else {
+    // With a timeout of 0, only moves it ahead in the queue.
+    WaitForPipeline(pipeline, timeout_ms);
   }
   return load_real_pipeline();
 }

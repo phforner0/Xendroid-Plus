@@ -951,6 +951,18 @@ inline bool ShouldBoundedWaitColdPipeline(bool has_pixel_shader,
          (!has_pixel_shader && !vertex_shader_drawn);
 }
 
+// How long a draw waits for its cold pipeline. With 0 it's dropped without a
+// wait, but still has to ask for the pipeline: left behind the preload of the
+// storage, it would be missing until the end of the preload.
+inline uint32_t ColdPipelineWaitMs(bool has_pixel_shader,
+                                   uint32_t normalized_color_mask,
+                                   bool vertex_shader_drawn, uint32_t wait_ms) {
+  return ShouldBoundedWaitColdPipeline(has_pixel_shader, normalized_color_mask,
+                                       vertex_shader_drawn)
+             ? wait_ms
+             : 0u;
+}
+
 // Limit of the bounded waits of a frame for a draw that waits, 0 for none. The
 // first draw of a depth-only vertex shader has none: a shadow map rendered only
 // once would stay without it for good.

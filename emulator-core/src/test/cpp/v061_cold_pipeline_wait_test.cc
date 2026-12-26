@@ -31,7 +31,7 @@ namespace {
 
 using xe::gpu::draw_cuts::ColdPipelineWaitBudget;
 using xe::gpu::draw_cuts::ColdPipelineWaitFrameLimitMs;
-using xe::gpu::draw_cuts::ShouldBoundedWaitColdPipeline;
+using xe::gpu::draw_cuts::ColdPipelineWaitMs;
 
 constexpr uint32_t kWaitMs = 16;
 constexpr uint32_t kFrameLimitMs = 32;
@@ -56,14 +56,10 @@ struct Frame {
   uint32_t calls = 0;
 
   uint32_t Draw(bool has_pixel_shader, bool vertex_shader_drawn) {
-    if (!ShouldBoundedWaitColdPipeline(has_pixel_shader,
-                                       has_pixel_shader ? 0xFu : 0u,
-                                       vertex_shader_drawn)) {
-      return 0;
-    }
     uint32_t draw_ms = 0;
     const bool ready = budget.Await(
-        kWaitMs,
+        ColdPipelineWaitMs(has_pixel_shader, has_pixel_shader ? 0xFu : 0u,
+                           vertex_shader_drawn, kWaitMs),
         ColdPipelineWaitFrameLimitMs(has_pixel_shader, vertex_shader_drawn,
                                      frame_limit_ms),
         [&](uint32_t wait_ms) {
@@ -96,8 +92,11 @@ void TestFrameLimit() {
 
   // A shadow map rendered only once isn't lost to the limit (#163)...
   COLD_CHECK(frame.Draw(false, false) == kWaitMs);
-  // ...while the later draws of its shader don't wait, as before.
+  // ...while the later draws of its shader don't wait, as before, but do ask for
+  // the pipeline: Gears of War 3 had one missing for the 20 s of the preload.
+  COLD_CHECK(frame.calls == 16);
   COLD_CHECK(frame.Draw(false, true) == 0);
+  COLD_CHECK(frame.calls == 17);
   COLD_CHECK(frame.Draw(true, false) == 0);
 
   // The next frame has its own time, which the unlimited wait also takes.

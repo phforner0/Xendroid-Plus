@@ -732,7 +732,7 @@ void TestSourceContracts(const fs::path& repo_root) {
   }
 
   // Patch 3: bounded wait for cold depth-only (PS 0) shadow draws.
-  W7_3F_CHECK(vk_cp_cc.find("draw_cuts::ShouldBoundedWaitColdPipeline(") !=
+  W7_3F_CHECK(vk_cp_cc.find("draw_cuts::ColdPipelineWaitMs(") !=
               std::string::npos);
 }
 

@@ -296,8 +296,10 @@ void TestColdPipelineWaitWiring(const fs::path& vk_dir) {
       FunctionBody(
           pcache_cc,
           "VkPipeline VulkanPipelineCache::ResolvePipelineForReplay("),
-      {"wait_budget->Await(timeout_ms, frame_limit_ms",
-       "WaitForPipeline(pipeline, wait_ms)"}));
+      {"} else if (wait_budget) {",
+       "wait_budget->Await(timeout_ms, frame_limit_ms",
+       "WaitForPipeline(pipeline, wait_ms)", "} else {",
+       "WaitForPipeline(pipeline, timeout_ms)"}));
 
   // Each frame has its own time, while recording and on the two replay paths.
   const std::string cp_cc =
@@ -312,10 +314,22 @@ void TestColdPipelineWaitWiring(const fs::path& vk_dir) {
   GPU_ASYNC_CHECK(HasInOrder(
       FunctionBody(cp_cc, "bool VulkanCommandProcessor::IssueDraw("),
       {"draw_cuts::ColdPipelineWaitFrameLimitMs(",
+       "replay_wait_ms = wait_draw_ms;",
        "replay_wait_frame_ms = wait_frame_ms;",
        "record_pipeline_wait_budget_.BeginFrame(frame_current_);",
-       "record_pipeline_wait_budget_.Await(",
+       "record_pipeline_wait_budget_.Await(", "wait_draw_ms, wait_frame_ms",
        "WaitForPipeline(pipeline, wait_ms)"}));
+  // A draw dropped without a wait asks for its pipeline too, or it would stay
+  // behind the whole preload: 20 s without a depth-only one in Gears of War 3.
+  GPU_ASYNC_CHECK(HasInOrder(
+      FunctionBody(cp_cc, "bool VulkanCommandProcessor::IssueDraw("),
+      {"if (drop_until_ready) {", "WaitForPipeline(pipeline, 0);",
+       "if (!issue_draw_pipeline_retry_ &&\n"
+       "        !pipeline->creation_failed.load(std::memory_order_acquire) &&\n"
+       "        (current_pipeline == VK_NULL_HANDLE || "
+       "configured_placeholder_bound)) {",
+       "draw_cuts::ColdPipelineWaitMs(", "if (issue_draw_pipeline_retry_) {",
+       "WaitForPipeline(pipeline, 0);", "Draw skipped (pipeline not ready yet)"}));
   GPU_ASYNC_CHECK(HasInOrder(
       FunctionBody(
           cp_cc, "void VulkanCommandProcessor::ExecuteAndSubmitChunkOnWorker("),

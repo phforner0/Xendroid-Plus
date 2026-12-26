@@ -9548,6 +9548,8 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     }
 
     if (drop_until_ready) {
+      // No wait, but ahead of the preload in the queue.
+      pipeline_cache_->WaitForPipeline(pipeline, 0);
       XELOGI(
           "Draw skipped (no interpreter placeholder, real pipeline not ready): "
           "VS {:016X}, PS {:016X}",
@@ -9563,28 +9565,27 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     // Bounded wait (default 16 ms, XDroid360 33623e916) on color-writing draws
     // (and first-ever draws of depth-only PS 0 vertex shaders such as one-shot
     // stadium shadow map baking, #163) before dropping or rendering a colorless
-    // placeholder. When vulkan_async_pipeline_bind_on_replay is active, move
-    // this wait to replay (DeferredCommandBuffer::Execute) so creation threads
-    // compile a submission's cold PSOs in parallel instead of serializing per
-    // draw.
+    // placeholder. The other draws don't wait, but also move their pipeline
+    // ahead in the queue. When vulkan_async_pipeline_bind_on_replay is active,
+    // move this wait to replay (DeferredCommandBuffer::Execute) so creation
+    // threads compile a submission's cold PSOs in parallel instead of
+    // serializing per draw.
     if (!issue_draw_pipeline_retry_ &&
         !pipeline->creation_failed.load(std::memory_order_acquire) &&
-        cvars::vulkan_async_color_wait_ms > 0 &&
-        draw_cuts::ShouldBoundedWaitColdPipeline(pixel_shader != nullptr,
-                                                 normalized_color_mask,
-                                                 vertex_shader_drawn) &&
         (current_pipeline == VK_NULL_HANDLE || configured_placeholder_bound)) {
+      const uint32_t wait_draw_ms = draw_cuts::ColdPipelineWaitMs(
+          pixel_shader != nullptr, normalized_color_mask, vertex_shader_drawn,
+          cvars::vulkan_async_color_wait_ms);
       const uint32_t wait_frame_ms = draw_cuts::ColdPipelineWaitFrameLimitMs(
           pixel_shader != nullptr, vertex_shader_drawn,
           cvars::vulkan_async_color_wait_frame_ms);
       if (bind_on_replay) {
-        replay_wait_ms = cvars::vulkan_async_color_wait_ms;
+        replay_wait_ms = wait_draw_ms;
         replay_wait_frame_ms = wait_frame_ms;
       } else {
         record_pipeline_wait_budget_.BeginFrame(frame_current_);
         if (record_pipeline_wait_budget_.Await(
-                cvars::vulkan_async_color_wait_ms, wait_frame_ms,
-                [&](uint32_t wait_ms) {
+                wait_draw_ms, wait_frame_ms, [&](uint32_t wait_ms) {
                   return pipeline_cache_->WaitForPipeline(pipeline, wait_ms);
                 })) {
           return issue_draw_again();
@@ -9613,6 +9614,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     if (current_pipeline == VK_NULL_HANDLE &&
         (!bind_on_replay ||
          pipeline->creation_failed.load(std::memory_order_acquire))) {
+      if (issue_draw_pipeline_retry_) {
+        // The retries ended with another variant, not asked for above.
+        pipeline_cache_->WaitForPipeline(pipeline, 0);
+      }
       XELOGI("Draw skipped (pipeline not ready yet): VS {:016X}, PS {:016X}",
              vertex_shader->ucode_data_hash(),
              pixel_shader ? pixel_shader->ucode_data_hash() : 0);
