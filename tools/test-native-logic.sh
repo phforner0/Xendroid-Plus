@@ -572,6 +572,15 @@ done
     "$test/v060_p2p_rtt_test.cc" "$cpp/xenia/src/xenia/kernel/net/stun_probe.cc" \
     "${juice_objects[@]}" -o "$build/v060_p2p_rtt_test"
 "$build/v060_p2p_rtt_test"
+# v0.6.1 (#274): the waits for pipelines still being created, with the production
+# queue and the limit of a frame.
+"${cxx[@]}" "${flags[@]}" -Werror -pthread "$test/v061_cold_pipeline_wait_test.cc" -o "$build/v061_cold_pipeline_wait_test"
+"$build/v061_cold_pipeline_wait_test"
+# v0.6.1 (#284): the GPU's bytes that a CPU write keeps in a page, through the
+# production shared_memory.cc and texture_cache.cc.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v061_preserve_gpu_writes_test.cc" \
+    "$cpp/xenia/src/xenia/base/mutex.cc" -o "$build/v061_preserve_gpu_writes_test"
+"$build/v061_preserve_gpu_writes_test"
 # Host threads and APC delivery (Thread::QueueUserCallback) on the fork's Android
 # path (XE_PLATFORM_xendroid), so only with the NDK; Xenia's headers need clang.
 if [[ -n "${XENDROID_NDK:-}" ]]; then

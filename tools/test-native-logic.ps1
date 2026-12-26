@@ -1206,4 +1206,29 @@ if (Test-Path $V060P2pRttSrc) {
   $Passed++
 }
 
+# v0.6.1 (#274): the waits for pipelines still being created, with the production
+# queue and the limit of a frame.
+$V061ColdPipelineSrc = Join-Path $TestDir "v061_cold_pipeline_wait_test.cc"
+if (Test-Path $V061ColdPipelineSrc) {
+  $V061ColdPipelineExe = Join-Path $BuildDir "v061_cold_pipeline_wait_test.exe"
+  & $Compiler @CommonFlags "-Werror" "-pthread" $V061ColdPipelineSrc -o $V061ColdPipelineExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v061_cold_pipeline_wait_test" }
+  & $V061ColdPipelineExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v061_cold_pipeline_wait_test" }
+  $Passed++
+}
+
+# v0.6.1 (#284): the GPU's bytes that a CPU write keeps in a page, through the
+# production shared_memory.cc and texture_cache.cc.
+$V061PreserveSrc = Join-Path $TestDir "v061_preserve_gpu_writes_test.cc"
+if (Test-Path $V061PreserveSrc) {
+  $V061PreserveExe = Join-Path $BuildDir "v061_preserve_gpu_writes_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V061PreserveSrc `
+    (Join-Path $XeniaSrc "xenia\base\mutex.cc") -o $V061PreserveExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v061_preserve_gpu_writes_test" }
+  & $V061PreserveExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v061_preserve_gpu_writes_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

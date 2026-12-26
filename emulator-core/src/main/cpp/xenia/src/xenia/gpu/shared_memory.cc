@@ -690,9 +690,35 @@ void SharedMemory::NoteGuestCopy(uint32_t start, uint32_t length,
 }
 
 void SharedMemory::EnsureGpuWrittenUnits() {
-  if (!gpu_written_units_) {
-    gpu_written_units_ = std::make_unique<uint64_t[]>(
-        size_t(1) << kGpuWrittenBitmapWordsLog2);
+  if (gpu_written_units_) {
+    return;
+  }
+  gpu_written_units_ = std::make_unique<uint64_t[]>(
+      size_t(1) << kGpuWrittenBitmapWordsLog2);
+  // What the GPU wrote before (the option can be switched on in a game) is
+  // known only by page or subpage. With it recorded, a unit that isn't set is
+  // always the CPU's.
+  for (uint32_t i = 0; i < num_system_page_flags_; ++i) {
+    uint64_t pages = system_page_flags_valid_and_gpu_written_[i] &
+                     ~system_page_flags_preserve_exempt_[i];
+    uint32_t bit;
+    while (xe::bit_scan_forward(pages, &bit)) {
+      pages &= pages - 1;
+      const uint32_t page = (i << 6) + bit;
+      const uint32_t page_start = page << page_size_log2_;
+      if (!subpage_tracker_.active()) {
+        SetGpuWrittenUnits(page_start, uint32_t(1) << page_size_log2_);
+        continue;
+      }
+      uint32_t subpages = subpage_tracker_.gpu_written_mask(page);
+      uint32_t subpage;
+      while (xe::bit_scan_forward(subpages, &subpage)) {
+        subpages &= subpages - 1;
+        SetGpuWrittenUnits(
+            page_start + (subpage << SubpageTracker::kSubpageSizeLog2),
+            SubpageTracker::kSubpageSize);
+      }
+    }
   }
 }
 
@@ -1843,10 +1869,10 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallbackImpl(
         const uint32_t run_end = (run_page_first + run_length)
                                  << page_size_log2_;
         uint32_t copied = 0;
-        if (gpu_written_units_ && !exact_range) {
+        if (gpu_written_units_) {
           // Copy only the bytes the GPU actually wrote, leaving the rest of
           // each page's guest memory (CPU data, which may be newer than the
-          // host copy) untouched.
+          // host copy) untouched, and also what the host wrote.
           const uint32_t page_bytes = uint32_t(1) << page_size_log2_;
           const uint32_t units_per_page = page_bytes >> kGpuWrittenUnitLog2;
           const uint32_t words_per_page = units_per_page >> 6;
@@ -1855,7 +1881,6 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallbackImpl(
             const uint32_t page_start = page << page_size_log2_;
             const uint32_t first_word =
                 (page_start >> kGpuWrittenUnitLog2) >> 6;
-            uint32_t page_copied = 0;
             for (uint32_t w = 0; w < words_per_page; ++w) {
               uint64_t bits = gpu_written_units_[first_word + w];
               while (bits) {
@@ -1871,27 +1896,28 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallbackImpl(
                 const uint32_t unit_index = ((first_word + w) << 6) + bit;
                 const uint32_t byte_start =
                     unit_index << kGpuWrittenUnitLog2;
-                const uint32_t byte_length =
-                    run_bits << kGpuWrittenUnitLog2;
-                if (CopyToGuestMemory(byte_start, byte_length)) {
-                  copied += byte_length;
-                  page_copied += byte_length;
-                  NoteGuestCopy(byte_start, byte_length,
-                                GuestCopySource::kPreserveGuestWrite);
+                const uint32_t byte_end =
+                    byte_start + (run_bits << kGpuWrittenUnitLog2);
+                const auto copy_units = [&](uint32_t start, uint32_t end) {
+                  if (start < end && CopyToGuestMemory(start, end - start)) {
+                    copied += end - start;
+                    NoteGuestCopy(
+                        start, end - start,
+                        exact_range ? GuestCopySource::kPreserveAroundHostWrite
+                                    : GuestCopySource::kPreserveGuestWrite);
+                  }
+                };
+                if (exact_range) {
+                  copy_units(byte_start,
+                             std::min(byte_end, physical_address_start));
+                  copy_units(std::max(byte_start, written_end), byte_end);
+                } else {
+                  copy_units(byte_start, byte_end);
                 }
                 const uint64_t run_mask =
                     run_bits >= 64 ? ~uint64_t(0)
                                    : ((uint64_t(1) << run_bits) - 1);
                 bits &= ~(run_mask << bit);
-              }
-            }
-            if (!page_copied) {
-              // No unit recorded for the page (for example preserve was
-              // enabled after the GPU write) - fall back to the whole page.
-              if (CopyToGuestMemory(page_start, page_bytes)) {
-                copied += page_bytes;
-                NoteGuestCopy(page_start, page_bytes,
-                              GuestCopySource::kPreserveGuestWrite);
               }
             }
           }

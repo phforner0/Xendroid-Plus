@@ -973,6 +973,7 @@ class SharedMemory {
   static constexpr uint32_t kGpuWrittenBitmapWordsLog2 =
       kBufferSizeLog2 - kGpuWrittenUnitLog2 - 6;
   std::unique_ptr<uint64_t[]> gpu_written_units_;
+  // Creates the bitmap, with all of the pages (or subpages) written so far.
   void EnsureGpuWrittenUnits();
   void SetGpuWrittenUnits(uint32_t start, uint32_t length);
   void ClearGpuWrittenUnits(uint32_t start, uint32_t length);
