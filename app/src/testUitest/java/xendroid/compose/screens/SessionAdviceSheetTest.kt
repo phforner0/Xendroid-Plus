@@ -2,13 +2,17 @@ package xendroid.compose.screens
 
 import android.view.KeyEvent as NativeKeyEvent
 import androidx.activity.ComponentDialog
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -28,6 +32,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import xendroid.compose.R
+import xendroid.compose.sessions.Applied
+import xendroid.compose.sessions.Change
+import xendroid.compose.sessions.GameHelp
+import xendroid.compose.sessions.HelpEntry
+import xendroid.compose.sessions.NotApplied
+import xendroid.compose.sessions.State
 import xendroid.compose.sessions.Certainty
 import xendroid.compose.sessions.Evidence
 import xendroid.compose.sessions.Finding
@@ -41,6 +51,8 @@ import xendroid.compose.shots.Phone
 import xendroid.compose.shots.ShotApp
 import xendroid.compose.shots.app
 import xendroid.compose.shots.screen
+import xendroid.compose.ui.advice.AdviceHost
+import xendroid.compose.ui.advice.AdviceNotebook
 import xendroid.compose.ui.advice.SessionAdvicePrefs
 import xendroid.compose.ui.advice.SessionAdviceSheet
 import xendroid.compose.ui.advice.SessionReview
@@ -49,7 +61,11 @@ import xendroid.compose.ui.advice.drawableStrip
 import xendroid.compose.ui.advice.endingText
 import xendroid.compose.ui.advice.stripMarks
 import xendroid.compose.ui.design.InputMode
+import xendroid.compose.ui.design.LocalInputMode
+import xendroid.compose.ui.design.LocalXdToast
 import xendroid.compose.ui.design.XdSkin
+import xendroid.compose.ui.design.XdToastState
+import xendroid.compose.ui.theme.xendroidTheme
 
 /** The sheet after a session, in both looks, by touch and by controller (in pt-BR, as the phone qualifiers are). */
 @RunWith(AndroidJUnit4::class)
@@ -65,8 +81,12 @@ class SessionAdviceSheetTest {
     }
 
     private val applied = mutableListOf<Finding>()
-    private val undone = mutableListOf<Map<String, String?>>()
+    private val undone = mutableListOf<String>()
     private var closed = 0
+
+    private fun entry(state: State = State.KEPT, kept: List<String> = emptyList()) = HelpEntry(
+        id = "e1", rule = "scale-1x", change = mapOf(SessionAdvice.SCALE_X to Change("2", "1")), state = state, kept = kept,
+        appliedAt = 0, updatedAt = 0)
 
     private fun run(state: RunState = RunState.ENDED, reason: String? = "user exit") = SessionRun(
         runId = "r", state = state, launchSource = "library", gamePath = "/games/halo.iso", buildVersion = "v", pid = 1,
@@ -85,14 +105,26 @@ class SessionAdviceSheetTest {
     private val explains = Finding(SessionAdvice.Rule.CRASH, Certainty.PROVEN, listOf(Evidence("adv_r_crash_app")))
     private val before = mapOf<String, String?>(SessionAdvice.SCALE_X to "2", SessionAdvice.SCALE_Y to "2", SessionAdvice.AUDIO_BURSTS to "4")
 
+    private fun notebook(write: (Finding) -> Applied, taken: () -> HelpEntry?) = object : AdviceNotebook {
+        override fun apply(finding: Finding) = write(finding)
+        override fun undo(entryId: String): HelpEntry? = taken().also { undone += entryId }
+        override fun history(): GameHelp? = null
+    }
+
     private fun sheet(
         vararg findings: Finding, mode: InputMode = InputMode.TOUCH, touchMode: Boolean = mode == InputMode.TOUCH,
-        strip: SessionStrip? = null, run: SessionRun = run(), write: (Finding) -> Map<String, String?> = { applied += it; before },
+        strip: SessionStrip? = null, run: SessionRun = run(), write: (Finding) -> Applied = { applied += it; Applied.Done(entry()) },
+        taken: () -> HelpEntry? = { entry(State.UNDONE) },
     ) {
         val review = SessionReview(run, "4D5307E6", "Halo 3", findings.toList(), strip = strip, before = before)
+        val book = notebook(write, taken)
         compose.app(mode, touchMode = touchMode) {
-            SessionAdviceSheet(review, onDismiss = { closed++ }, apply = write, undo = { undone += it })
+            SessionAdviceSheet(review, onDismiss = { closed++ }, notebook = book)
         }
+    }
+
+    private fun waitForText(id: Int, vararg args: Any) = compose.waitUntil(5_000) {
+        compose.onAllNodes(androidx.compose.ui.test.hasText(text(id, *args))).fetchSemanticsNodes().isNotEmpty()
     }
 
     private fun text(id: Int, vararg args: Any) = Fixture.context.getString(id, *args)
@@ -154,8 +186,67 @@ class SessionAdviceSheetTest {
         node(R.string.xd_undo).assertHeightIsAtLeast(48.dp).performScrollTo().performClick()
         compose.waitUntil(5_000) { undone.isNotEmpty() }
         compose.waitForIdle()
-        assertEquals(listOf(before), undone)
+        assertEquals(listOf("e1"), undone)
         node(R.string.adv_apply).assertExists()
+    }
+
+    @Test fun aRefusedChangeSaysWhyAndStaysToBeApplied() {
+        sheet(scale, write = { Applied.Not(NotApplied.CHANGED) })
+        settle()
+        node(R.string.adv_apply).performScrollTo().performClick()
+        waitForText(R.string.adv_not_applied)
+        node(R.string.adv_applied).assertDoesNotExist()
+        node(R.string.adv_apply).assertExists()
+    }
+
+    @Test fun whatThePlayerChangedLaterIsNamedAfterUndo() {
+        sheet(scale, taken = { entry(State.UNDONE, kept = listOf(SessionAdvice.FPS_LIMIT)) })
+        settle()
+        node(R.string.adv_apply).performScrollTo().performClick()
+        waitForText(R.string.adv_applied)
+        node(R.string.xd_undo).performScrollTo().performClick()
+        compose.waitUntil(5_000) { undone.isNotEmpty() }
+        compose.waitForIdle()
+        compose.onNodeWithText(text(R.string.adv_undone_yours, "").substringBefore(':'), substring = true).assertExists()
+    }
+
+    @Test fun theSessionIsSeenOnClosingNotOnShowing() {
+        sheet(scale)
+        assertNull(SessionAdvicePrefs.reviewed(Fixture.context))
+        node(R.string.common_close).performClick()
+        compose.waitForIdle()
+        assertEquals("r", SessionAdvicePrefs.reviewed(Fixture.context))
+        assertEquals(1, closed)
+    }
+
+    @Test fun applyingCountsAsDeciding() {
+        sheet(scale)
+        settle()
+        node(R.string.adv_apply).performScrollTo().performClick()
+        compose.waitUntil(5_000) { applied.isNotEmpty() }
+        assertEquals("r", SessionAdvicePrefs.reviewed(Fixture.context))
+    }
+
+    @Test fun aRecreatedScreenBringsTheSameSheetBackOnce() {
+        val asked = mutableListOf<String?>()
+        val review = SessionReview(run(), "4D5307E6", "Halo 3", listOf(explains))
+        val screen = StateRestorationTester(compose)
+        screen.setContent {
+            CompositionLocalProvider(LocalInputMode provides InputMode.TOUCH, LocalXdToast provides XdToastState()) {
+                xendroidTheme(mode = InputMode.TOUCH) {
+                    AdviceHost { keep -> asked += keep; review.takeIf { asked.size == 1 || keep == "r" } }
+                }
+            }
+        }
+        compose.waitForIdle()
+        node(R.string.adv_r_crash_app).assertExists()
+        screen.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        compose.onAllNodesWithText(text(R.string.adv_r_crash_app)).assertCountEquals(1)
+        assertEquals(listOf(null, "r"), asked)
+        node(R.string.common_close).performClick()
+        compose.waitForIdle()
+        node(R.string.adv_r_crash_app).assertDoesNotExist()
     }
 
     @Test fun aFailedWriteIsSaidAndNothingShowsAsApplied() {
@@ -267,7 +358,7 @@ class SessionAdviceSheetTest {
     @Test fun theReportIsShownBeforeAnythingLeaves() {
         sheet(explains)
         node(R.string.adv_q_report).performScrollTo().performClick()
-        compose.waitForIdle()
+        waitForText(R.string.lib_share_report)
         node(R.string.lib_share_report).assertExists()
         node(R.string.report_note).assertExists()
     }

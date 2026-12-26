@@ -26,6 +26,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -249,6 +250,19 @@ class GameCards(
                 }
             }
         }
+        // The report takes the session second by second and what self-help changed in the game.
+        val strip by produceState<xendroid.compose.sessions.SessionStrip?>(null, chosen?.runId) {
+            value = chosen?.let {
+                withContext(Dispatchers.IO) { runCatching { xendroid.compose.sessions.SessionRuns.store().strip(it.runId) }.getOrNull() }
+            }
+        }
+        val context = LocalContext.current.applicationContext
+        val helpTitle = xendroid.compose.ui.advice.titleIdOf(info?.titleId ?: game.titleId)
+        val history by produceState<xendroid.compose.sessions.GameHelp?>(null, helpTitle, xendroid.compose.ui.advice.HelpChanges.count) {
+            value = helpTitle?.let {
+                withContext(Dispatchers.IO) { runCatching { xendroid.compose.sessions.GameHelps.store(context).help(it) }.getOrNull() }
+            }
+        }
         var choosing by remember { mutableStateOf(false) }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             if (chosen != null && runs.size > 1) RunPicker(chosen, runs.size) { choosing = true }
@@ -263,12 +277,14 @@ class GameCards(
                         if (r != null) actions.showReport(xendroid.compose.sessions.RunReports.build(r, events,
                             info?.compatibility?.reports.orEmpty(),
                             xendroid.compose.sessions.SessionRuns.reportDevice(xendroid.compose.BuildConfig.VERSION_NAME),
-                            System.currentTimeMillis()))
+                            System.currentTimeMillis(), strip = strip, help = history))
                     }, size = XdButtonSize.SM, icon = XdIcons.share, enabled = r != null)
                     XdButton(stringResource(R.string.xd_guide_compare), links.onCompare, size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
                     XdButton(stringResource(R.string.xd_perf_logs), links.onDiagnostics, size = XdButtonSize.SM, kind = XdButtonKind.GHOST)
                 }
             }
+            // After "Share report" in the order, so the page keeps where it starts and how it steps.
+            if (helpTitle != null) key(helpTitle) { xendroid.compose.ui.advice.GameHelpCard(helpTitle, game.name, chosen) }
         }
         if (choosing) RunsSheet(runs, chosen, onPick = { picked = it.runId; choosing = false }, onDismiss = { choosing = false })
     }

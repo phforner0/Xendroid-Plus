@@ -32,6 +32,14 @@
     <string name="adv_applied">Aplicado neste jogo</string>
     <string name="adv_not_now">Agora não</string>
     <string name="adv_save_failed">Não foi possível salvar a mudança.</string>
+    <string name="adv_not_applied">O ajuste mudou nesse meio-tempo; nada foi aplicado.</string>
+    <string name="adv_already">O jogo já está com estes valores.</string>
+    <string name="adv_unfinished">Uma mudança anterior ainda não terminou. Tente de novo em instantes.</string>
+    <string name="adv_newer">Uma versão mais nova do app gravou o histórico deste jogo. Nada mudou.</string>
+    <string name="adv_undone_yours">Você mudou depois; o seu valor fica: %1$s.</string>
+    <string name="adv_undone_global">O driver anterior não existe mais; vale o ajuste global.</string>
+    <string name="adv_undo_later">Ainda não terminou. O app conclui o desfazer na próxima conferência.</string>
+    <string name="adv_undo_nothing">Não há mais nada nosso para desfazer.</string>
 
     <!-- O resto da folha -->
     <string name="adv_more">Outros achados (%1$d)</string>
@@ -52,6 +60,28 @@
     <string name="adv_strip_heat">telefone quente</string>
 
     <!-- Títulos -->
+    <string name="adv_h_title">Ajuda para este jogo</string>
+    <string name="adv_h_none">Nada testado neste jogo ainda.</string>
+    <string name="adv_h_now">Valendo agora</string>
+    <string name="adv_h_history">Histórico</string>
+    <string name="adv_h_all">Ver todos (%1$d)</string>
+    <string name="adv_h_change">%1$s: %2$s → %3$s</string>
+    <string name="adv_h_kept">Mantida</string>
+    <string name="adv_h_undone">Desfeita</string>
+    <string name="adv_h_restored">Restaurada</string>
+    <string name="adv_h_auto">Desfeita pelo app</string>
+    <string name="adv_h_changed">Mudada depois</string>
+    <string name="adv_h_unclear">Sem conclusão</string>
+    <string name="adv_h_pending">Por terminar</string>
+    <string name="adv_h_only_ours">Desfazer só volta o que a auto-ajuda mudou. O que você mudou depois fica.</string>
+    <string name="adv_h_restore">Restaurar</string>
+    <string name="adv_h_restore_anyway">Restaurar mesmo assim</string>
+    <string name="adv_h_guard_warn">O jogo não abriu com estes ajustes.</string>
+    <string name="adv_h_review">Ver o que esta sessão sugere</string>
+    <string name="adv_h_nothing">Nada a sugerir para esta sessão.</string>
+    <string name="adv_h_unreadable">Não foi possível ler o histórico de ajuda deste jogo.</string>
+    <string name="adv_h_muted">As sugestões estão desligadas para este jogo.</string>
+    <string name="adv_h_unmute">Ligar</string>
     <string name="adv_t_system_driver">Testar o driver do sistema</string>
     <string name="adv_t_reset_game">Testar sem os ajustes deste jogo</string>
     <string name="adv_t_reset_profile">Desfazer o perfil recomendado</string>

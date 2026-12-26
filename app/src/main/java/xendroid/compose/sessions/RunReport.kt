@@ -37,6 +37,23 @@ data class RunReport(
     val compatibility: List<CompatibilityReport> = emptyList(),
     /** The run second by second, in slices: numbers only. Null when it was not recorded. */
     val strip: SessionStrip? = null,
+    /** What self-help changed in the game, oldest first. */
+    val help: List<ReportHelp> = emptyList(),
+)
+
+/** A change of the game's notebook as it leaves the phone: no session, driver or file of the player's. */
+@Serializable
+data class ReportHelp(
+    val rule: String,
+    val source: Source,
+    val state: State,
+    val verdict: Verdict? = null,
+    val why: List<Why> = emptyList(),
+    val change: Map<String, Change>,
+    val appliedAt: Long,
+    /** Settings an undo left alone, and the ones it sent to the global value. */
+    val kept: List<String> = emptyList(),
+    val toGlobal: List<String> = emptyList(),
 )
 
 object RunReports {
@@ -49,7 +66,7 @@ object RunReports {
      * event details, the user's notes) goes through the log redactor.
      */
     fun build(run: SessionRun, events: RunEventLog?, compatibility: List<CompatibilityReport>,
-              device: ReportDevice, now: Long, strip: SessionStrip? = null): RunReport {
+              device: ReportDevice, now: Long, strip: SessionStrip? = null, help: GameHelp? = null): RunReport {
         val format = run.gamePath.substringAfterLast('/').substringAfterLast('.', "").lowercase()
             .takeIf { it in knownFormats }
         return RunReport(
@@ -69,6 +86,12 @@ object RunReports {
             events = events?.copy(events = events.events.map { it.copy(detail = LogRedactor.redact(it.detail)) }),
             compatibility = compatibility.map { it.copy(note = LogRedactor.redact(it.note)) },
             strip = strip,
+            help = help?.withoutPaths()?.entries.orEmpty().map { e ->
+                fun safe(value: String?) = value?.let(LogRedactor::redact)
+                ReportHelp(e.rule, e.source, e.state, e.verdict, e.why,
+                    e.change.mapValues { (_, c) -> Change(safe(c.before), safe(c.wrote), safe(c.globalBefore)) },
+                    e.appliedAt, e.kept, e.toGlobal)
+            },
         )
     }
 
@@ -103,6 +126,11 @@ object RunReports {
         run.changedInGame?.takeIf { it.isNotEmpty() }?.let { add("Changed in the game's menu: ${it.joinToString(", ")}") }
         run.patchesKey?.let { add("Patches at the start: $it") }
         report.strip?.let { add("Second by second: ${it.fps.size} slices of ${it.bucketSeconds} s (FPS, hitches, pipelines, audio, heat)") }
+        if (report.help.isNotEmpty()) add("Self-help changes in this game: ${report.help.size}")
+        report.help.forEach { h ->
+            add("  ${h.rule} · ${h.state.name.lowercase()}" + (h.verdict?.let { " (${it.name.lowercase()})" } ?: "") + " · " +
+                h.change.entries.joinToString("; ") { (key, c) -> "$key: ${c.before ?: "global"} -> ${c.wrote ?: "global"}" })
+        }
         add("Timeline: ${report.events?.events?.size ?: 0} events")
         add("Your compatibility results: ${report.compatibility.size}" +
             if (report.compatibility.any { it.note.isNotBlank() }) " (with your notes)" else "")

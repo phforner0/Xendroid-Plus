@@ -449,7 +449,7 @@ class Ajustes2Shots {
             strip = strip, before = values)
         compose.app(InputMode.TOUCH) {
             Scene {
-                xendroid.compose.ui.advice.SessionAdviceSheet(review, onDismiss = {}, apply = { emptyMap() }, undo = {})
+                xendroid.compose.ui.advice.SessionAdviceSheet(review, onDismiss = {})
             }
         }
         compose.waitForIdle()

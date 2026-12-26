@@ -1,0 +1,221 @@
+package xendroid.compose.ui.advice
+
+import android.content.Context
+import android.text.format.DateUtils
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import xendroid.compose.R
+import xendroid.compose.sessions.GameHelps
+import xendroid.compose.sessions.HelpEntry
+import xendroid.compose.sessions.SessionAdvice
+import xendroid.compose.sessions.SessionRun
+import xendroid.compose.sessions.Source
+import xendroid.compose.sessions.State
+import xendroid.compose.ui.design.Xd
+import xendroid.compose.ui.design.XdBadge
+import xendroid.compose.ui.design.XdButton
+import xendroid.compose.ui.design.XdCard
+import xendroid.compose.ui.design.XdEyebrow
+import xendroid.compose.ui.design.XdIcons
+import xendroid.compose.ui.design.XdSheet
+import xendroid.compose.ui.design.XdText
+
+/** Bumped by every apply and undo, so a page under a sheet reads the notebook again. */
+internal object HelpChanges {
+    var count by mutableStateOf(0)
+}
+
+/** What the card reads and writes. Off the main thread, but [muted] and [unmute]. */
+internal interface GameHelpSource {
+    fun shelf(titleId: String): HelpShelf
+    /** What the rules say of [run], whatever was muted or shown today. */
+    fun suggestions(run: SessionRun, titleId: String, name: String): SessionReview
+    fun notebook(review: SessionReview): AdviceNotebook
+    fun undo(titleId: String, entryId: String): HelpEntry?
+    fun muted(titleId: String): Boolean
+    fun unmute(titleId: String)
+}
+
+private class DeviceHelp(private val context: Context) : GameHelpSource {
+    private val sources = DeviceSources(context)
+    override fun shelf(titleId: String) = sources.shelf(titleId)
+    override fun suggestions(run: SessionRun, titleId: String, name: String) = reviewFor(sources, run, sources.runs(), titleId, name)
+    override fun notebook(review: SessionReview) = SessionReviews.notebook(context, review)
+    override fun undo(titleId: String, entryId: String) = GameHelps.store(context).undo(titleId, entryId)
+    override fun muted(titleId: String) = SessionAdvice.gameKey(titleId) in SessionAdvicePrefs.muted(context)
+    override fun unmute(titleId: String) = SessionAdvicePrefs.unmute(context, SessionAdvice.gameKey(titleId))
+}
+
+private class CardState(val shelf: HelpShelf?, val muted: Boolean)
+
+/**
+ * "Help for this game", on the game's page: what self-help has in the game, its history with
+ * Undo, and what [run] (the session the page shows) suggests, folded. It never takes the focus
+ * by itself.
+ */
+@Composable
+internal fun GameHelpCard(titleId: String, name: String, run: SessionRun?, source: GameHelpSource? = null) {
+    val context = LocalContext.current
+    val from = source ?: remember(context) { DeviceHelp(context.applicationContext) }
+    val state by produceState<CardState?>(null, titleId, run?.runId, HelpChanges.count) {
+        value = withContext(Dispatchers.IO) {
+            CardState(runCatching { from.shelf(titleId) }.getOrNull(), runCatching { from.muted(titleId) }.getOrDefault(false))
+        }
+    }
+    val shown = state ?: return
+    val finished = run?.takeIf { it.state.final }
+    val entries = shown.shelf?.help?.entries.orEmpty()
+    if (entries.isEmpty() && !shown.muted && finished == null) return
+
+    val c = Xd.colors
+    val scope = rememberCoroutineScope()
+    var open by rememberSaveable(titleId) { mutableStateOf(false) }
+    var all by rememberSaveable(titleId) { mutableStateOf(false) }
+    /** A change the app itself took out asks twice: the game did not open with it. */
+    var asking by remember { mutableStateOf<String?>(null) }
+    var said by remember { mutableStateOf<Said?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var undone by remember { mutableStateOf(0) }
+    val head = remember { FocusRequester() }
+    // The button pressed goes away with its line: a controller lands on the fold.
+    if (Xd.controller && undone > 0) LaunchedEffect(undone) {
+        repeat(3) { withFrameNanos { } }
+        runCatching { head.requestFocus() }
+    }
+
+    fun undo(entry: HelpEntry) {
+        if (busy) return
+        if (entry.source == Source.GUARD && asking != entry.id) {
+            asking = entry.id
+            return
+        }
+        busy = true
+        asking = null
+        said = null
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { from.undo(titleId, entry.id) } }
+                // What stayed or went to the global value is on the entry's own line.
+                .onSuccess { left -> if (left == null || left.state == State.UNDOING) said = undoneSaid(left) }
+                .onFailure { said = Said(R.string.adv_save_failed) }
+            busy = false
+            undone++
+            HelpChanges.count++
+        }
+    }
+
+    val rows = shown.shelf?.let { helpRows(it.help, it.undoable) } ?: HelpRows(emptyList(), emptyList())
+
+    @Composable
+    fun Lines(lines: List<HelpRow>) {
+        for (row in lines) key(row.entry.id) { HelpLine(row, asking = asking == row.entry.id, onUndo = { undo(row.entry) }) }
+    }
+
+    XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.adv_h_title), icon = XdIcons.reset) {
+        if (shown.muted) {
+            Text(stringResource(R.string.adv_h_muted), style = XdText.bodySm, color = c.fg2)
+            XdButton(stringResource(R.string.adv_h_unmute), {
+                from.unmute(titleId)
+                HelpChanges.count++
+            }, TOUCH_HEIGHT)
+        }
+        if (shown.shelf == null) Text(stringResource(R.string.adv_h_unreadable), style = XdText.note, color = c.fg3)
+        else if (entries.isEmpty()) Text(stringResource(R.string.adv_h_none), style = XdText.note, color = c.fg3)
+        if (rows.inEffect.isNotEmpty()) {
+            XdEyebrow(stringResource(R.string.adv_h_now))
+            Lines(rows.inEffect)
+        }
+        if (rows.history.isNotEmpty()) {
+            XdEyebrow(stringResource(R.string.adv_h_history))
+            Lines(rows.history.take(HISTORY_SHOWN))
+            if (rows.history.size > HISTORY_SHOWN) SheetLine(stringResource(R.string.adv_h_all, rows.history.size), { all = true })
+        }
+        said?.let { Text(saidText(it), style = XdText.note, color = c.fg) }
+        if (rows.inEffect.isNotEmpty() || rows.history.any { it.canUndo }) {
+            Text(stringResource(R.string.adv_h_only_ours), style = XdText.note, color = c.fg3)
+        }
+        if (finished != null) {
+            Fold(stringResource(R.string.adv_h_review), open, { open = !open }, Modifier.focusRequester(head))
+            // Read again after an undo from the history, which these suggestions would not hear of.
+            if (open) key(finished.runId, undone) { Suggestions(from, finished, titleId, name) }
+        }
+    }
+
+    if (all) XdSheet(onDismiss = { all = false }, title = stringResource(R.string.adv_h_title), subtitle = name, page = true,
+        actions = { XdButton(stringResource(R.string.common_close), { all = false }, TOUCH_HEIGHT) }) {
+        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Lines(rows.history)
+            said?.let { Text(saidText(it), style = XdText.note, color = Xd.colors.fg) }
+        }
+    }
+}
+
+/** A change: from what to what, what came of it and, where the game still holds it, Undo. */
+@Composable
+private fun HelpLine(row: HelpRow, asking: Boolean, onUndo: () -> Unit) {
+    val c = Xd.colors
+    val context = LocalContext.current
+    val entry = row.entry
+    val driver = entry.base.firstOrNull()?.takeIf { it.driverLoader == "custom" }?.driverLabel?.substringBefore(" \u00b7 ")
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        for (line in changeLines(entry.change.mapValues { it.value.wrote }, { entry.change[it]?.before }, driver, R.string.adv_h_change)) {
+            Text(line, style = XdText.labelSm, color = c.fg)
+        }
+        XdBadge(stringResource(row.label.text))
+        Text(DateUtils.formatDateTime(context, entry.appliedAt, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH),
+            style = XdText.tiny, color = c.fg3)
+        if (entry.kept.isNotEmpty()) Text(saidText(Said(R.string.adv_undone_yours, entry.kept)), style = XdText.note, color = c.fg2)
+        if (entry.toGlobal.isNotEmpty()) Text(stringResource(R.string.adv_undone_global), style = XdText.note, color = c.fg2)
+        if (row.canUndo) {
+            if (asking) Text(stringResource(R.string.adv_h_guard_warn), style = XdText.note, color = c.fg)
+            val action = when {
+                entry.source != Source.GUARD -> R.string.xd_undo
+                asking -> R.string.adv_h_restore_anyway
+                else -> R.string.adv_h_restore
+            }
+            XdButton(stringResource(action), onUndo, TOUCH_HEIGHT, icon = XdIcons.reset)
+        }
+    }
+}
+
+/** What the rules say of [run], each with the same Apply and Undo as the sheet's. */
+@Composable
+private fun Suggestions(from: GameHelpSource, run: SessionRun, titleId: String, name: String) {
+    val read by produceState<Result<SessionReview>?>(null) {
+        value = withContext(Dispatchers.IO) { runCatching { from.suggestions(run, titleId, name) } }
+    }
+    val result = read ?: return
+    val review = result.getOrNull()
+    if (review == null || review.advice.isEmpty()) {
+        Text(stringResource(if (review == null) R.string.adv_h_unreadable else R.string.adv_h_nothing),
+            style = XdText.note, color = Xd.colors.fg3)
+        return
+    }
+    val scope = rememberCoroutineScope()
+    val writes = remember(review) { AdviceWrites(review.applied) }
+    val notebook = remember(review) { from.notebook(review) }
+    for (f in review.advice) key(f.rule) {
+        AdviceCard(f, review, writes, initial = false, guard = null, onToggle = { writes.toggle(f, notebook, scope) }, onNotNow = null)
+    }
+}

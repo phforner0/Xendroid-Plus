@@ -32,6 +32,14 @@
     <string name="adv_applied">Applied to this game</string>
     <string name="adv_not_now">Not now</string>
     <string name="adv_save_failed">Could not save the change.</string>
+    <string name="adv_not_applied">The setting changed meanwhile, so nothing was applied.</string>
+    <string name="adv_already">The game already has these values.</string>
+    <string name="adv_unfinished">An earlier change is not finished yet. Try again in a moment.</string>
+    <string name="adv_newer">A newer version of the app wrote this game\'s history. Nothing changed.</string>
+    <string name="adv_undone_yours">You changed it later, so your value stays: %1$s.</string>
+    <string name="adv_undone_global">The earlier driver is gone, so the global setting is used.</string>
+    <string name="adv_undo_later">Not finished yet. The app finishes undoing the next time it looks.</string>
+    <string name="adv_undo_nothing">Nothing of ours is left to undo.</string>
 
     <!-- The rest of the sheet -->
     <string name="adv_more">Other findings (%1$d)</string>
@@ -50,6 +58,30 @@
     <string name="adv_strip_shaders">stutters while shaders were built</string>
     <string name="adv_strip_sound">late sound</string>
     <string name="adv_strip_heat">hot phone</string>
+
+    <!-- The game\'s page: "Help for this game" -->
+    <string name="adv_h_title">Help for this game</string>
+    <string name="adv_h_none">Nothing tested in this game yet.</string>
+    <string name="adv_h_now">In effect now</string>
+    <string name="adv_h_history">History</string>
+    <string name="adv_h_all">See all (%1$d)</string>
+    <string name="adv_h_change">%1$s: %2$s → %3$s</string>
+    <string name="adv_h_kept">Kept</string>
+    <string name="adv_h_undone">Undone</string>
+    <string name="adv_h_restored">Put back</string>
+    <string name="adv_h_auto">Undone by the app</string>
+    <string name="adv_h_changed">Changed since</string>
+    <string name="adv_h_unclear">Not settled</string>
+    <string name="adv_h_pending">Not finished</string>
+    <string name="adv_h_only_ours">Undo only puts back what self-help changed. What you changed later stays.</string>
+    <string name="adv_h_restore">Put them back</string>
+    <string name="adv_h_restore_anyway">Put back anyway</string>
+    <string name="adv_h_guard_warn">The game did not open with these settings.</string>
+    <string name="adv_h_review">See what this session suggests</string>
+    <string name="adv_h_nothing">Nothing to suggest for this session.</string>
+    <string name="adv_h_unreadable">Could not read this game\'s help history.</string>
+    <string name="adv_h_muted">Suggestions are off for this game.</string>
+    <string name="adv_h_unmute">Turn on</string>
 
     <!-- Titles -->
     <string name="adv_t_system_driver">Test the phone\'s own driver</string>

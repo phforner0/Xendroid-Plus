@@ -10,6 +10,7 @@ import java.util.Locale
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import xendroid.compose.core.ExitInfoFormatter
+import xendroid.compose.sessions.SessionAdvice
 
 /**
  * Clean-room per-game boot watchdog and automatic settings rollback state machine.
@@ -46,6 +47,14 @@ class ProfileBootGuard(
         val pid: Int = 0,
     )
 
+    /** What a rollback took [from] the game and what it went back [to], for the game's notebook (GameHelpStore). */
+    @Serializable
+    data class Rollback(
+        val atMs: Long,
+        val from: Map<String, String>,
+        val to: Map<String, String>,
+    )
+
     @Serializable
     data class GameGuardRecord(
         val titleId: String,
@@ -55,6 +64,8 @@ class ProfileBootGuard(
         val hasLastKnownGood: Boolean = false,
         val rolledBackFingerprint: String? = null,
         val updatedAtMs: Long = 0L,
+        /** The last one decided, kept after the game opens again; null in older records. */
+        val lastRollback: Rollback? = null,
     )
 
     @Serializable
@@ -129,55 +140,22 @@ class ProfileBootGuard(
         }
 
         val now = clock()
-
-        // Explicit user stop/cancel is never a settings-induced boot failure.
-        if (recentExitReason == ExitInfoFormatter.REASON_USER_REQUESTED ||
-            recentExitReason == ExitInfoFormatter.REASON_USER_STOPPED
-        ) {
+        val next = nextLaunch(record, currentOverrides, recentExitReason, currentFingerprint)
+        if (next != SessionAdvice.Guard.LAST_GOOD && next != SessionAdvice.Guard.CLEARS) {
+            // The very values that failed stay: remembered, so they are not reverted later either.
+            val failedAgain = !stoppedByUser(recentExitReason) && currentFingerprint == pending.configFingerprint
             saveRecord(
                 state,
                 record.copy(
                     phase = BootPhase.IDLE,
                     pending = null,
+                    rolledBackFingerprint = if (failedAgain) currentFingerprint else record.rolledBackFingerprint,
                     updatedAtMs = now,
                 ),
             )
             return RollbackDecision.NoRollback
         }
-
-        // User manually edited overrides since the failed boot: honor the new configuration.
-        if (currentFingerprint != pending.configFingerprint) {
-            saveRecord(
-                state,
-                record.copy(
-                    phase = BootPhase.IDLE,
-                    pending = null,
-                    updatedAtMs = now,
-                ),
-            )
-            return RollbackDecision.NoRollback
-        }
-
-        // Anti-loop guards: never roll back defaults, never roll back the same fingerprint twice,
-        // and never emit a no-op rollback whose target equals the currently failing configuration.
-        val targetOverrides = if (record.hasLastKnownGood) record.lastKnownGoodOverrides else emptyMap()
-        val targetFingerprint = computeFingerprint(targetOverrides)
-        if (!pending.hadCustomOverrides ||
-            currentOverrides.isEmpty() ||
-            record.rolledBackFingerprint == currentFingerprint ||
-            targetFingerprint == currentFingerprint
-        ) {
-            saveRecord(
-                state,
-                record.copy(
-                    phase = BootPhase.IDLE,
-                    pending = null,
-                    rolledBackFingerprint = currentFingerprint,
-                    updatedAtMs = now,
-                ),
-            )
-            return RollbackDecision.NoRollback
-        }
+        val targetOverrides = targetOf(record)
 
         val exitDetail = recentExitReason?.let { ExitInfoFormatter.reasonName(it) }
             ?: "unfinished previous boot"
@@ -190,6 +168,7 @@ class ProfileBootGuard(
                 pending = null,
                 rolledBackFingerprint = currentFingerprint,
                 updatedAtMs = now,
+                lastRollback = Rollback(now, currentOverrides.toMap(), targetOverrides),
             ),
         )
         return RollbackDecision.RollbackTo(
@@ -405,6 +384,40 @@ class ProfileBootGuard(
         fun isOnceLaunch(acceptedArgs: List<String>, once: Boolean): Boolean =
             acceptedArgs.isNotEmpty() &&
                 (once || acceptedArgs.any { it.removePrefix("--").substringBefore('=') !in APP_LAUNCH_ARGS })
+
+        private fun stoppedByUser(exitReason: Int?): Boolean =
+            exitReason == ExitInfoFormatter.REASON_USER_REQUESTED || exitReason == ExitInfoFormatter.REASON_USER_STOPPED
+
+        private fun targetOf(record: GameGuardRecord): Map<String, String> =
+            if (record.hasLastKnownGood) record.lastKnownGoodOverrides else emptyMap()
+
+        /**
+         * What the next ordinary launch does with [own], the game's values, given what [record]
+         * says of the last one: [evaluateBeforeLaunch] acts on it, and the session's sheet says it
+         * beforehand. [exitReason]: how the watched process ended, when known.
+         */
+        fun nextLaunch(
+            record: GameGuardRecord?,
+            own: Map<String, String>,
+            exitReason: Int? = null,
+            fingerprint: String = computeFingerprint(own),
+        ): SessionAdvice.Guard {
+            if (record == null) return SessionAdvice.Guard.IDLE
+            val target = targetOf(record)
+            // Never a rollback to the very values that failed.
+            if (computeFingerprint(target) == fingerprint) {
+                return if (record.hasLastKnownGood) SessionAdvice.Guard.OPENED_BEFORE else SessionAdvice.Guard.IDLE
+            }
+            val pending = record.pending.takeIf { record.phase == BootPhase.PENDING_BOOT }
+            return when {
+                // Stopping it is not a failure, and values changed since then are the player's.
+                pending == null || stoppedByUser(exitReason) || pending.configFingerprint != fingerprint -> SessionAdvice.Guard.IDLE
+                // Never the global settings, nor the same values twice.
+                !pending.hadCustomOverrides || own.isEmpty() || record.rolledBackFingerprint == fingerprint -> SessionAdvice.Guard.IDLE
+                target.isEmpty() -> SessionAdvice.Guard.CLEARS
+                else -> SessionAdvice.Guard.LAST_GOOD
+            }
+        }
 
         fun normalizeTitleId(raw: String?): String? {
             val upper = raw?.trim()?.uppercase(Locale.ROOT) ?: return null

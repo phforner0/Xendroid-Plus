@@ -1,5 +1,7 @@
 package xendroid.compose.sessions
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /** Who proposed a change. */
@@ -7,7 +9,22 @@ import kotlinx.serialization.Serializable
 enum class Source { RULE, QUESTION, GUARD }
 
 @Serializable
-enum class State { APPLYING, WAITING, READY, KEPT, UNDOING, UNDONE, CLOSED }
+enum class State {
+    /** The change is on record; the setting may not hold it yet. */
+    APPLYING,
+    /** The setting holds it, and a session that serves to compare is awaited. */
+    WAITING,
+    /** There is a verdict, and the player has not chosen yet. */
+    READY,
+    KEPT,
+    /** Undoing was asked for; it may be incomplete. */
+    UNDOING,
+    UNDONE,
+    /** Over without a choice: [HelpEntry.why]. */
+    CLOSED;
+
+    val final: Boolean get() = this == KEPT || this == UNDONE || this == CLOSED
+}
 
 @Serializable
 enum class Verdict { BETTER, WORSE, SAME, INCONCLUSIVE, NOT_OPEN, CLOSED_ITSELF }
@@ -16,7 +33,10 @@ enum class Verdict { BETTER, WORSE, SAME, INCONCLUSIVE, NOT_OPEN, CLOSED_ITSELF 
 @Serializable
 enum class Why { SETTINGS, CHANGED_BY_HAND, DRIVER, APP, GAME, PACE, HEAT, TIME, AUTO_REVERTED, DEVICE }
 
-/** One setting's values before and after a change; null = the game has no value of its own. */
+/**
+ * One setting's values before and after a change; null = the game has no value of its own.
+ * [globalBefore]: what the game followed then without one; null = not known.
+ */
 @Serializable
 data class Change(val before: String?, val wrote: String?, val globalBefore: String? = null)
 
@@ -93,15 +113,50 @@ data class HelpEntry(
     val updatedAt: Long,
     /** Settings an undo left alone because the player had changed them. */
     val kept: List<String> = emptyList(),
-)
+    /** Settings an undo sends to the global value: the driver file they pointed at is gone. */
+    val toGlobal: List<String> = emptyList(),
+    /** False: applied with no test to follow, so it is kept at once. */
+    val trial: Boolean = true,
+) {
+    /** What a session that ran with the change booted with for [key]; null = not known. */
+    fun expected(key: String): String? = change[key]?.let { it.wrote ?: it.globalBefore }
+}
 
 /** A game's notebook: what self-help changed in it and what came of it. */
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class GameHelp(
-    val version: Int = 1,
+    @EncodeDefault val version: Int = VERSION,
     val titleId: String,
     /** Model and SoC, no serial number. */
     val device: String,
     val entries: List<HelpEntry> = emptyList(),
     val tried: List<Tried> = emptyList(),
-)
+    /** When the last boot guard rollback written down here happened. */
+    val guardAt: Long = 0,
+) {
+    /** Written by a newer app: shown as far as it is understood, never changed. */
+    val readOnly: Boolean get() = version > VERSION
+
+    /** The change being tested; a game has one at a time. */
+    val active: HelpEntry? get() = entries.lastOrNull { it.state == State.APPLYING || it.state == State.WAITING || it.state == State.READY }
+
+    /** The same without file paths, for a report that leaves the phone. */
+    fun withoutPaths(): GameHelp {
+        fun hide(value: String?) = if (value.isNullOrEmpty()) value else SessionFacts.A_PATH
+        return copy(
+            entries = entries.map { e ->
+                e.copy(change = e.change.mapValues { (key, c) ->
+                    if (key == SessionAdvice.DRIVER) Change(hide(c.before), hide(c.wrote), hide(c.globalBefore)) else c
+                })
+            },
+            tried = tried.map { it.copy(wrote = it.wrote.replace(A_DRIVER, "$1" + SessionFacts.A_PATH)) },
+        )
+    }
+
+    companion object {
+        const val VERSION = 1
+        /** Up to the next "Section|name" of [Tried.wrote]: a path may have a ';' of its own. */
+        private val A_DRIVER = Regex("(" + Regex.escape(SessionAdvice.DRIVER) + "=).+?(?=;[^;|]+\\||$)")
+    }
+}

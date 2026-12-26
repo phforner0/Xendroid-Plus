@@ -117,4 +117,18 @@ class RunReportTest {
         assertNull(old.strip)
         assertTrue(RunReports.preview(old).none { "Second by second" in it || "menu" in it || "Patches" in it || "guard" in it })
     }
+
+    @Test fun whatSelfHelpChangedGoesWithoutPathsOrSessions() {
+        val path = "/data/user/0/xendroid/files/drivers/turnip/libvulkan_freedreno.so"
+        val entry = HelpEntry(id = "secret-id", rule = "system-driver", state = State.KEPT, appliedAt = 5, updatedAt = 5,
+            change = mapOf(SessionAdvice.DRIVER to Change(path, ""), "GPU|framerate_limit" to Change(null, "30")),
+            base = listOf(SessionDigest(runId = "secret-run", startedAt = 0, build = "v", driverLabel = "Turnip", tested = mapOf(SessionAdvice.DRIVER to path))))
+        val report = RunReports.build(run, events, notes, device, now = 99, help = GameHelp(titleId = "4D5309C9", device = "d", entries = listOf(entry)))
+        assertEquals("(a path)", report.help.single().change.getValue(SessionAdvice.DRIVER).before)
+        val json = kotlinx.serialization.json.Json.encodeToString(RunReport.serializer(), report)
+        assertTrue(json, listOf("drivers/turnip", "secret-id", "secret-run").none { it in json })
+        assertTrue(RunReports.preview(report).any { it == "Self-help changes in this game: 1" })
+        assertTrue(RunReports.preview(report).any { "system-driver · kept" in it && "GPU|framerate_limit: global -> 30" in it })
+        assertTrue(RunReports.build(run, events, notes, device, now = 99).help.isEmpty())
+    }
 }

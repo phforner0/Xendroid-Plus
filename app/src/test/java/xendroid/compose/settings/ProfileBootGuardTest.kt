@@ -10,6 +10,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import xendroid.compose.core.ExitInfoFormatter
+import xendroid.compose.sessions.SessionAdvice.Guard
 
 class ProfileBootGuardTest {
     @get:Rule val folder = TemporaryFolder()
@@ -468,5 +469,60 @@ class ProfileBootGuardTest {
                 recentExitReason = ExitInfoFormatter.REASON_SIGNALED,
             ),
         )
+    }
+
+    /** One decision for both: the sheet that says it after a session and the launch that does it. */
+    @Test fun theSheetSaysWhatTheNextLaunchDoes() {
+        val good = mapOf("GPU|framerate_limit" to "30")
+        val bad = mapOf("GPU|framerate_limit" to "30", "GPU|readback_resolve" to "full")
+        val opened = { guard: ProfileBootGuard, values: Map<String, String> -> guard.markBootPending("4D5309C9", values); guard.markBootHealthy(); Unit }
+        val failed = { guard: ProfileBootGuard, values: Map<String, String> -> guard.markBootPending("4D5309C9", values) }
+        class Case(val name: String, val says: Guard, val now: Map<String, String>, val exit: Int? = null, val before: (ProfileBootGuard) -> Unit)
+        val cases = listOf(
+            Case("nothing recorded", Guard.IDLE, bad) { },
+            Case("failed, opened before with others", Guard.LAST_GOOD, bad) { opened(it, good); failed(it, bad) },
+            Case("failed, never opened", Guard.CLEARS, bad) { failed(it, bad) },
+            Case("failed, opened before with none", Guard.CLEARS, bad) { opened(it, emptyMap()); failed(it, bad) },
+            Case("failed with the values that opened", Guard.OPENED_BEFORE, good) { opened(it, good); failed(it, good) },
+            Case("failed on the global settings", Guard.IDLE, emptyMap()) { failed(it, emptyMap()) },
+            Case("changed since", Guard.IDLE, good) { failed(it, bad) },
+            Case("stopped by the player", Guard.IDLE, bad, ExitInfoFormatter.REASON_USER_REQUESTED) { failed(it, bad) },
+            Case("reverted once already", Guard.IDLE, bad) { failed(it, bad); it.evaluateBeforeLaunch("4D5309C9", bad); failed(it, bad) },
+            Case("a game file that did not open", Guard.IDLE, bad) { failed(it, bad); it.onBootFailure("4D5309C9", "launch C000000F") },
+            Case("a start with other options", Guard.IDLE, bad) { failed(it, bad); it.onOnceLaunch("4D5309C9") },
+        )
+        for (c in cases) {
+            val file = storeFile().also { it.delete() }
+            c.before(ProfileBootGuard(file))
+            val guard = ProfileBootGuard(file)
+            assertEquals(c.name, c.says, ProfileBootGuard.nextLaunch(guard.recordFor("4D5309C9"), c.now, c.exit))
+            val expected = when (c.says) { Guard.LAST_GOOD -> good; Guard.CLEARS -> emptyMap(); else -> null }
+            val did = guard.evaluateBeforeLaunch("4D5309C9", c.now, recentExitReason = c.exit)
+            assertEquals(c.name, expected, (did as? ProfileBootGuard.RollbackDecision.RollbackTo)?.targetOverrides)
+        }
+    }
+
+    @Test fun whatARollbackTookIsKept() {
+        val file = storeFile()
+        val bad = mapOf("GPU|draw_resolution_scale_x" to "3")
+        failedLaunch(file, bad)
+        assertNull(ProfileBootGuard(file).recordFor("4D5309C9")!!.lastRollback)
+        val guard = ProfileBootGuard(file, clock = { 5_000L })
+        guard.evaluateBeforeLaunch("4D5309C9", bad)
+        // The game opens again before anyone looks.
+        guard.markBootPending("4D5309C9", emptyMap())
+        guard.markBootHealthy()
+        assertEquals(ProfileBootGuard.Rollback(5_000L, bad, emptyMap()), ProfileBootGuard(file).recordFor("4D5309C9")!!.lastRollback)
+    }
+
+    @Test fun aRecordFrom060StillWorks() {
+        val bad = mapOf("GPU|draw_resolution_scale_x" to "3")
+        val print = ProfileBootGuard.computeFingerprint(bad)
+        storeFile().writeText("""{"version":1,"games":{"4D5309C9":{"titleId":"4D5309C9","phase":"PENDING_BOOT","pending":{"titleId":"4D5309C9",
+            "configFingerprint":"$print","startedAtMs":1000,"hadCustomOverrides":true,"pid":7},"lastKnownGoodOverrides":{},
+            "hasLastKnownGood":false,"rolledBackFingerprint":null,"updatedAtMs":1000}}}""")
+        val guard = ProfileBootGuard(storeFile())
+        assertEquals(Guard.CLEARS, ProfileBootGuard.nextLaunch(guard.recordFor("4D5309C9"), bad))
+        assertTrue(guard.evaluateBeforeLaunch("4D5309C9", bad) is ProfileBootGuard.RollbackDecision.RollbackTo)
     }
 }
