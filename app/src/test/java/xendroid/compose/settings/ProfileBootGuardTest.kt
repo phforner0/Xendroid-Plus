@@ -322,6 +322,127 @@ class ProfileBootGuardTest {
         )
     }
 
+    /** The saved settings after an ordinary launch that never reached the game. */
+    private fun failedLaunch(file: File, overrides: Map<String, String>) =
+        ProfileBootGuard(file).markBootPending("4D5309C9", overrides, pid = 7001)
+
+    @Test fun aOnceFixLeavesTheGamesSettingsAlone() {
+        val custom = mapOf("GPU|draw_resolution_scale_x" to "3")
+        // Every fix the failure screen offers, "without patches" included.
+        for (fix in listOf("--vulkan_lib_path=", "--draw_resolution_scale_x=1", "--apply_patches=false")) {
+            val file = storeFile().also { it.delete() }
+            failedLaunch(file, custom)
+
+            val fixed = ProfileBootGuard(file)
+            assertEquals(
+                fix,
+                ProfileBootGuard.RollbackDecision.OnceLaunch,
+                fixed.evaluateBeforeLaunch("4D5309C9", custom,
+                    recentExitReason = ExitInfoFormatter.REASON_CRASH_NATIVE, launchArgs = listOf(fix), once = true),
+            )
+            assertFalse(fix, fixed.isPendingFor("4D5309C9"))
+            assertFalse(fix, fixed.hasActivePending)
+
+            // Whatever became of that start, the next ordinary one keeps the settings.
+            assertEquals(
+                fix,
+                ProfileBootGuard.RollbackDecision.NoRollback,
+                ProfileBootGuard(file).evaluateBeforeLaunch("4D5309C9", custom,
+                    recentExitReason = ExitInfoFormatter.REASON_CRASH_NATIVE),
+            )
+        }
+    }
+
+    @Test fun startWithOptionsLeavesTheGamesSettingsAlone() {
+        val file = storeFile()
+        val custom = mapOf("GPU|draw_resolution_scale_x" to "3")
+        failedLaunch(file, custom)
+        assertEquals(
+            ProfileBootGuard.RollbackDecision.OnceLaunch,
+            ProfileBootGuard(file).evaluateBeforeLaunch("4D5309C9", custom,
+                launchArgs = listOf("--launch_module=mgs2.xex", "--vulkan_lib_path=")),
+        )
+        assertEquals(
+            ProfileBootGuard.RollbackDecision.NoRollback,
+            ProfileBootGuard(file).evaluateBeforeLaunch("4D5309C9", custom),
+        )
+    }
+
+    /** The same options picked in "Start with…" reach the guard with once: the person's own, so nothing is reverted. */
+    @Test fun pickedOptionsTheAppCouldAddItselfLeaveTheSettingsAlone() {
+        val custom = mapOf("GPU|draw_resolution_scale_x" to "3")
+        for (arg in listOf("--apply_patches=false", "--launch_module=mgs2.xex")) {
+            val file = storeFile().also { it.delete() }
+            failedLaunch(file, custom)
+            assertEquals(
+                arg,
+                ProfileBootGuard.RollbackDecision.OnceLaunch,
+                ProfileBootGuard(file).evaluateBeforeLaunch("4D5309C9", custom, launchArgs = listOf(arg), once = true),
+            )
+        }
+    }
+
+    @Test fun optionsTheAppAddsByItselfKeepTheGuard() {
+        val custom = mapOf("GPU|draw_resolution_scale_x" to "3")
+        val ordinary = listOf(
+            emptyList(),
+            listOf("--launch_module=mgs2.xex"),   // executable picker
+            listOf("--apply_patches=false"),      // multiplayer hub
+        )
+        for (args in ordinary) {
+            val file = storeFile().also { it.delete() }
+            failedLaunch(file, custom)
+            assertTrue(
+                "$args",
+                ProfileBootGuard(file).evaluateBeforeLaunch("4D5309C9", custom, launchArgs = args)
+                    is ProfileBootGuard.RollbackDecision.RollbackTo,
+            )
+        }
+        // A once request whose options were all refused boots as configured, so it is watched too.
+        assertFalse(ProfileBootGuard.isOnceLaunch(emptyList(), once = true))
+    }
+
+    @Test fun ordinaryLaunchAfterAOnceFixIsGuardedAgain() {
+        val file = storeFile()
+        val broken = mapOf("GPU|draw_resolution_scale_x" to "3")
+        failedLaunch(file, broken)
+        ProfileBootGuard(file).onOnceLaunch("4D5309C9")
+
+        // The settings still break the ordinary launch: it fails once, then they are reverted.
+        val again = ProfileBootGuard(file)
+        assertEquals(ProfileBootGuard.RollbackDecision.NoRollback, again.evaluateBeforeLaunch("4D5309C9", broken))
+        again.markBootPending("4D5309C9", broken)
+        assertTrue(
+            ProfileBootGuard(file).evaluateBeforeLaunch("4D5309C9", broken) is ProfileBootGuard.RollbackDecision.RollbackTo,
+        )
+    }
+
+    @Test fun aGameFileFailureNeverRevertsTheSettings() {
+        val file = storeFile()
+        val custom = mapOf("GPU|draw_resolution_scale_x" to "3")
+        val guard = ProfileBootGuard(file)
+        guard.markBootPending("4D5309C9", custom)
+        assertTrue(guard.onBootFailure("4D5309C9", "launch C000000F"))
+        assertFalse(guard.hasActivePending)
+        assertEquals(
+            ProfileBootGuard.RollbackDecision.NoRollback,
+            ProfileBootGuard(file).evaluateBeforeLaunch("4D5309C9", custom),
+        )
+
+        // The core or the driver not starting may be the settings' fault: still reverted.
+        for (reason in listOf("graphics custom", "graphics", "setup C0000001")) {
+            file.delete()
+            val failed = ProfileBootGuard(file)
+            failed.markBootPending("4D5309C9", custom)
+            assertFalse(reason, failed.onBootFailure("4D5309C9", reason))
+            assertTrue(
+                reason,
+                ProfileBootGuard(file).evaluateBeforeLaunch("4D5309C9", custom)
+                    is ProfileBootGuard.RollbackDecision.RollbackTo,
+            )
+        }
+    }
+
     @Test fun cleanQuitBeforeTenFramesClearsPendingSoSigkillNeverRollsBack() {
         val file = storeFile()
         var now = 50_000L

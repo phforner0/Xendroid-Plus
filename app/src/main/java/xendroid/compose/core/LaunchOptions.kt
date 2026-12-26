@@ -28,8 +28,13 @@ data class LaunchOptions(
     val ignoreGameSettings: Map<String, String> = emptyMap(),
     /** Extra arguments handed to the game (Kernel cl). */
     val extraCommandLine: String? = null,
+    /** The person picked these in "Start with…", as opposed to what the app adds to a launch by itself. */
+    val chosen: Boolean = false,
 ) {
     val isEmpty: Boolean get() = toArgs(emptyList()).isEmpty()
+
+    /** These options as the person's own pick; with nothing picked there is nothing to mark. */
+    fun asChosen(): LaunchOptions = copy(chosen = !isEmpty)
 
     /** The command-line cvars, given the profile [slots] configured now (P1 first). */
     fun toArgs(slots: List<String?>): List<String> = buildList {

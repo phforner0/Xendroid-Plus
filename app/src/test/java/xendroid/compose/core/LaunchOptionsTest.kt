@@ -99,6 +99,17 @@ class LaunchOptionsTest {
         assertEquals(own, LaunchOptions.withOnce(own, emptyList()))
     }
 
+    /** "Start with…" marks what the person picked, even when it is only what the app also adds by itself. */
+    @Test fun only_a_form_with_something_picked_is_marked_chosen() {
+        assertTrue(LaunchOptions(noPatches = true).asChosen().chosen)
+        assertTrue(LaunchOptions(launchModule = "x.xex").asChosen().chosen)
+        assertFalse(LaunchOptions().asChosen().chosen)
+        assertFalse(LaunchOptions(launchModule = " ", extraCommandLine = "").asChosen().chosen)
+        // The app's own options are not, and the executable picked on the way to the boot keeps the mark.
+        assertFalse(LaunchOptions(noPatches = true).chosen)
+        assertTrue(LaunchOptions(noPatches = true).asChosen().copy(launchModule = "y.xex").chosen)
+    }
+
     /** The patches panel's restart, for a game opened "without patches" by the launch's options or by a once. */
     @Test fun the_restart_for_patches_turns_them_on_over_the_launch() {
         val own = listOf("--widescreen=true", "--apply_patches=false")

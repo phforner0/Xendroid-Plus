@@ -194,11 +194,13 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val EXTRA_LAUNCH_ARGS = "launch_args"
         /** "Once" options of the failure screen, over [EXTRA_LAUNCH_ARGS]: the start after this one goes without them. */
         const val EXTRA_ONCE_ARGS = "launch_once_args"
+        /** [EXTRA_LAUNCH_ARGS] were picked by the person ("Start with…"): the boot guard leaves the saved settings alone. */
+        const val EXTRA_CHOSEN_ARGS = "launch_args_chosen"
         const val EXTRA_LAUNCH_TOKEN = "launch_token"
         /** The extras a relaunch carries over (the game, its discs, what the loading screen shows,
          *  the options of this launch). */
         val RELAUNCH_EXTRAS = listOf(EXTRA_GAME_URI, EXTRA_DISC_LABELS, EXTRA_DISC_PATHS, EXTRA_GAME_NAME, EXTRA_GAME_ART,
-            EXTRA_TITLE_ID, EXTRA_LAUNCH_ARGS, EXTRA_ONCE_ARGS, EXTRA_LAUNCH_TOKEN)
+            EXTRA_TITLE_ID, EXTRA_LAUNCH_ARGS, EXTRA_ONCE_ARGS, EXTRA_CHOSEN_ARGS, EXTRA_LAUNCH_TOKEN)
 
         private const val KC_DPAD_LEFT = 0
         private const val KC_DPAD_UP = 1
@@ -1721,8 +1723,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
      *  away; on the system driver ("graphics") it is not, whatever the config says. "launch" and
      *  a status: the core is up, and did not take the game's file. */
     private fun showBootFailure(reason: String) {
-        if (reason.startsWith("launch ")) {
-            val status = reason.removePrefix("launch ")
+        bootGuardTitleId?.let { tid ->
+            lifecycleScope.launch(Dispatchers.IO) {
+                runCatching { profileBootGuard.onBootFailure(tid, reason) }
+                    .onFailure { Log.w(TAG, "ProfileBootGuard failure check failed", it) }
+            }
+        }
+        if (ProfileBootGuard.isGameFileFailure(reason)) {
+            val status = reason.removePrefix(ProfileBootGuard.GAME_FILE_FAILURE_PREFIX)
             showLaunchFailure(getString(R.string.host_game_file_failed, status),
                 "The emulator could not open the game's file: $status", driverFromConfig = false)
             return
@@ -2260,6 +2268,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             titleId = titleId,
             currentOverrides = currentOverrides,
             recentExitReason = readRecentEmuExitReason(previousPending),
+            // Only what the token and the sanitizer let through: refused options change nothing.
+            launchArgs = acceptedLaunchArgs,
+            once = !intent?.getStringArrayExtra(EXTRA_ONCE_ARGS).isNullOrEmpty() ||
+                intent?.getStringExtra(EXTRA_CHOSEN_ARGS) != null,
         )
         val notice = when (decision) {
             is ProfileBootGuard.RollbackDecision.RollbackTo -> {
@@ -2279,6 +2291,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 profileBootGuard.markBootPending(titleId, currentOverrides, pid = Process.myPid())
                 null
             }
+            // The player's options for this start only: the guard already let go of the game.
+            ProfileBootGuard.RollbackDecision.OnceLaunch -> null
         }
         if (bootCancelled) {
             profileBootGuard.clearPending(titleId)
@@ -2293,7 +2307,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         session.setupContext(this)
         session.setupGamePathReal(absPath)
 
-        val optArgs = launchOptionArgs().also { launchArgsUsed = it }
+        val optArgs = acceptedLaunchArgs.also { launchArgsUsed = it }
         val displayArgs = launchDisplayConfig.toLaunchArgs(optArgs)
         session.setupLaunchArgs(
             arrayOf(
@@ -2323,6 +2337,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     /** The options this launch passed to the core (R4), for the loading screen. */
     private var launchArgsUsed: List<String> = emptyList()
+    /** [launchOptionArgs], read once: the boot guard needs them before the core does. */
+    private val acceptedLaunchArgs by lazy { launchOptionArgs() }
 
     /** `apply_patches` as the game's and the global settings had it when this start read them (it may change
      *  while the game is open); null when the title was not known then. */

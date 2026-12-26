@@ -62,7 +62,7 @@ class LaunchFormState {
             inheritedRaw(key)?.let { key to it }
         }.toMap(),
         extraCommandLine = commandLine.trim().ifEmpty { null },
-    )
+    ).asChosen()
 }
 
 /** Profiles, installed drivers and discovered XEX modules the form offers, read once off the main thread. */

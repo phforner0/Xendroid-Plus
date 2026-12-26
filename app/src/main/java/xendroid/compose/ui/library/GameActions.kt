@@ -178,6 +178,8 @@ class GameActions internal constructor(
             runCatching {
                 EmuProcessLink.killStaleEmu(context)
                 val intent = vm.buildLaunchIntent(game, args.orEmpty())
+                // The person's own pick, whatever it was: the host's boot guard must not revert anything now.
+                if (options?.chosen == true) intent.putExtra(xendroid.compose.EmulatorHostActivity.EXTRA_CHOSEN_ARGS, "1")
                 // The Xbox 360 Experience fades the dashboard out and the loading page in, in place of the system's slide.
                 val move = if (XdSkin.x360) ActivityOptions.makeCustomAnimation(context, R.anim.x360_launch_in, R.anim.x360_launch_out).toBundle() else null
                 context.startActivity(intent, move)

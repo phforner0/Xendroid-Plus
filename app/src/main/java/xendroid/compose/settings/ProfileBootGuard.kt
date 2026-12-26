@@ -65,6 +65,8 @@ class ProfileBootGuard(
 
     sealed interface RollbackDecision {
         data object NoRollback : RollbackDecision
+        /** The player's options for this start only: not watched, so do not call [markBootPending]. */
+        data object OnceLaunch : RollbackDecision
         data class RollbackTo(
             val targetOverrides: Map<String, String>,
             val failedFingerprint: String,
@@ -102,6 +104,8 @@ class ProfileBootGuard(
     /**
      * Evaluates whether the previous launch of [titleId] died before reaching healthy guest frames
      * under the same [currentFingerprint]. Persists any state transition atomically.
+     * [launchArgs]: the options this launch runs with; [once]: the failure screen or a restart
+     * asked for some of them (see [isOnceLaunch]).
      */
     @Synchronized
     fun evaluateBeforeLaunch(
@@ -109,8 +113,14 @@ class ProfileBootGuard(
         currentOverrides: Map<String, String>,
         currentFingerprint: String = computeFingerprint(currentOverrides),
         recentExitReason: Int? = null,
+        launchArgs: List<String> = emptyList(),
+        once: Boolean = false,
     ): RollbackDecision {
         val tid = normalizeTitleId(titleId) ?: return RollbackDecision.NoRollback
+        if (isOnceLaunch(launchArgs, once)) {
+            onOnceLaunch(tid)
+            return RollbackDecision.OnceLaunch
+        }
         val state = loadState()
         val record = state.games[tid] ?: return RollbackDecision.NoRollback
         val pending = record.pending
@@ -248,6 +258,25 @@ class ProfileBootGuard(
     }
 
     /**
+     * A start with the player's options for this time says nothing about the saved settings, good
+     * or bad: forgets the pending boot of [titleId] and records none. The next ordinary launch is
+     * watched again.
+     */
+    @Synchronized
+    fun onOnceLaunch(titleId: String) = clearPending(titleId)
+
+    /**
+     * The core gave up with [reason] before the game ran. A game file it could not open is not the
+     * settings' fault, so the next launch must not revert them. Returns true when that was it.
+     */
+    @Synchronized
+    fun onBootFailure(titleId: String, reason: String): Boolean {
+        if (!isGameFileFailure(reason)) return false
+        clearPending(titleId)
+        return true
+    }
+
+    /**
      * Feeds one runtime telemetry sample. Returns `true` strictly on the transition from
      * `PENDING_BOOT` to healthy (`IDLE`) once [requiredHealthySamples] real guest-frame samples
      * with advancing [hostSubmissions] have been observed.
@@ -356,6 +385,26 @@ class ProfileBootGuard(
         private const val STORE_VERSION = 1
         private const val MAX_STORE_BYTES = 512 * 1024L
         private val TITLE_ID_REGEX = Regex("[0-9A-F]{8}")
+        /** How the core names a game file it could not open; the status follows. */
+        const val GAME_FILE_FAILURE_PREFIX = "launch "
+        /**
+         * Options the app also adds to an ordinary launch: the executable picker of a disc with
+         * several, and the multiplayer hub leaving risky patches out.
+         */
+        private val APP_LAUNCH_ARGS = setOf("launch_module", "apply_patches")
+
+        /** Whether a boot failure [reason] is about the game's file, not the core or the driver. */
+        fun isGameFileFailure(reason: String): Boolean = reason.startsWith(GAME_FILE_FAILURE_PREFIX)
+
+        /**
+         * Whether the player chose how this one launch runs. [acceptedArgs] are the options that
+         * passed the launch token and the sanitizer; [once] says some came from the failure screen,
+         * a restart or "Start with…". Options the app may have added by itself do not count, or games that always
+         * start with them would lose the guard.
+         */
+        fun isOnceLaunch(acceptedArgs: List<String>, once: Boolean): Boolean =
+            acceptedArgs.isNotEmpty() &&
+                (once || acceptedArgs.any { it.removePrefix("--").substringBefore('=') !in APP_LAUNCH_ARGS })
 
         fun normalizeTitleId(raw: String?): String? {
             val upper = raw?.trim()?.uppercase(Locale.ROOT) ?: return null
