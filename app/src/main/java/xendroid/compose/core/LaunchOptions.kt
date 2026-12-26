@@ -52,12 +52,17 @@ data class LaunchOptions(
         }
         driverPath?.let { add("--$DRIVER=$it") }
         launchModule?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_VALUE }?.let { add("--launch_module=$it") }
-        if (noPatches) add("--apply_patches=false")
+        if (noPatches) add(NO_PATCHES)
         extraCommandLine?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_VALUE }?.let { add("--cl=$it") }
     }
 
     companion object {
         const val DRIVER = "vulkan_lib_path"
+        private const val NO_PATCHES = "--apply_patches=false"
+
+        /** Opened without the game's patches whatever its settings say, as for an online room. */
+        fun withoutPatches(args: List<String>): Boolean = NO_PATCHES in args
+
         /** TU_DEBUG: any list of flags, not only the combinations the list offers. */
         private const val TURNIP = "Vulkan|turnip_debug"
         private const val MAX_VALUE = 1024

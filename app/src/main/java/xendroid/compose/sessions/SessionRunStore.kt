@@ -59,7 +59,7 @@ data class SessionRun(
     /** Keys the player changed in the game's own menu during the session ("Section|name", or an
      *  app key), also the ones changed back since; null in older records. */
     val changedInGame: List<String>? = null,
-    /** Started with options for one time, by "Start with…" or the failure screen: not how the game is set. */
+    /** Started with options for one time, by "Start with…" or the failure screen, or without its patches for an online room: not how the game is set. */
     val oneTime: Boolean = false,
 ) {
     /** Time the title was actually running; null until it started. */
@@ -354,8 +354,6 @@ class SessionRunStore(
         const val FATAL = ".fatal"
         const val STRIP = ".strip"
         const val NATIVE_CRASH = "native crash: "
-        /** The host's reason when the player gives up waiting for the start. */
-        const val CANCELLED = "cancelled while starting"
         const val MAX_MODULE_HASHES = 16
         // The core lists at most 200 and says when there were more (xe_changed_settings.h).
         const val MAX_SETTINGS = 201

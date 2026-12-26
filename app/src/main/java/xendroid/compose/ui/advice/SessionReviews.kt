@@ -381,11 +381,10 @@ internal class DeviceSources(
     override val build: String get() = BuildConfig.VERSION_NAME
 
     override fun runs(): List<SessionRun> {
-        val store = SessionRuns.store()
         // A game process that just died may have left its run open: close it first (as the
         // app does when it comes back), so its own session is the one looked at.
-        runCatching { store.reconcile(SessionRuns.fates(context)) }
-        return store.runs()
+        runCatching { SessionRuns.closeDead(context) }
+        return SessionRuns.store().runs()
     }
 
     override fun facts(run: SessionRun, runs: List<SessionRun>): SessionFacts {

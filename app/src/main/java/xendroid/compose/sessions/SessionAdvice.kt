@@ -71,7 +71,8 @@ object SessionAdvice {
     /** The core did not take the file: nothing of the game's settings had a say. */
     fun fileFailed(reason: String?): Boolean = reason.orEmpty().startsWith(FILE_FAILED)
 
-    private const val CANCELLED = "cancelled while starting"
+    /** The host's reason when the player gives up waiting for the start. */
+    const val CANCELLED = "cancelled while starting"
     /** Waited this long before giving up: it was not opening. */
     private const val GAVE_UP_MS = 30_000L
 

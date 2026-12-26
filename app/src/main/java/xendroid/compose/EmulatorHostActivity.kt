@@ -1038,7 +1038,9 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 runCatching {
                     val runs = xendroid.compose.sessions.SessionRuns.store()
                     runs.reconcile(xendroid.compose.sessions.SessionRuns.fates(applicationContext))
-                    runs.begin(origin, gameUri, BuildConfig.VERSION_NAME, Process.myPid(), oneTimeStart).runId
+                    runs.begin(origin, gameUri, BuildConfig.VERSION_NAME, Process.myPid(),
+                        // An online room may open it without its patches: not how the game is set, either.
+                        oneTime = oneTimeStart || xendroid.compose.core.LaunchOptions.withoutPatches(acceptedLaunchArgs)).runId
                 }.onFailure { Log.w(TAG, "Session run record unavailable", it) }.getOrNull()
             }
             recordEvent("boot", "run started", flush = true)
@@ -1046,7 +1048,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             recordEvent("input", "unbuffered " + if (unbufferedInput.value) "on" else "off")
             if (bootCancelled) {
                 // Cancelled while the run record was being written: cancelBoot had no run to end.
-                runId?.let { id -> runCatching { xendroid.compose.sessions.SessionRuns.store().ending(id, "cancelled while starting") } }
+                runId?.let { id -> runCatching { xendroid.compose.sessions.SessionRuns.store().ending(id, xendroid.compose.sessions.SessionAdvice.CANCELLED) } }
                 return@launch
             }
             // A fatal core error (GPU device lost...) aborts without UI: its message goes
@@ -1475,8 +1477,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 runCatching { profileBootGuard.clearPending(tid) }
             }
         }
-        runId?.let { id -> runCatching { xendroid.compose.sessions.SessionRuns.store().ending(id, "cancelled while starting") } }
-        recordEvent("exit", "cancelled while starting", flush = true)
+        runId?.let { id -> runCatching { xendroid.compose.sessions.SessionRuns.store().ending(id, xendroid.compose.sessions.SessionAdvice.CANCELLED) } }
+        recordEvent("exit", xendroid.compose.sessions.SessionAdvice.CANCELLED, flush = true)
         leave()
     }
 

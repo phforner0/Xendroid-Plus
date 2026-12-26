@@ -12,6 +12,12 @@ object SessionRuns {
     fun store(): SessionRunStore = SessionRunStore(File(Application.get_internal_data_dir(), "session-runs"),
         gpuReport = { File(xendroid.compose.Utils.get_storage_root_path(), GpuLossReport.FILE_NAME) })
 
+    /** From the app's own process: closes the runs of games that died, and leaves the online room of one of them. */
+    fun closeDead(context: Context) {
+        val dead = store().reconcile(fates(context))
+        xendroid.compose.core.StagedP2pWorkerStore.leaveAfter(context, dead)
+    }
+
     /** Model and versions for a shared run report; no serials or other identifiers. */
     fun reportDevice(appVersion: String): ReportDevice = ReportDevice(
         manufacturer = Build.MANUFACTURER.orEmpty().take(64),

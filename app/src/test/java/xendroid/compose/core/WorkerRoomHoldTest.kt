@@ -14,6 +14,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import xendroid.compose.sessions.RunState
+import xendroid.compose.sessions.SessionRun
 
 class WorkerRoomHoldTest {
     @get:Rule val folder = TemporaryFolder()
@@ -150,6 +152,19 @@ class WorkerRoomHoldTest {
         val thread = leaveOnThread(listOf({ delay(60_000) }), 100L)!!
         thread.join(5_000L)
         assertFalse(thread.isAlive)
+    }
+
+    @Test fun aGameThatDiedLeavesTheRoomItWasIn() {
+        fun dead(lastSeenAt: Long, titleId: String?) = SessionRun(runId = "r", state = RunState.FAILED, launchSource = "library",
+            gamePath = "/g.iso", buildVersion = "v", pid = 1, startedAt = 1_000, titleId = titleId, lastSeenAt = lastSeenAt)
+        val room = StagedP2pWorkerStore.WorkerSession("https://h", "ABCD", "p", "t", "", false, titleId = "4D5307F1")
+        fun gone(stagedAt: Long, vararg runs: SessionRun) = roomOfDeadGame(stagedAt, room::isFor, runs.toList())
+        assertTrue("it fell while opening, before it said what it was", gone(900, dead(1_000, null)))
+        assertTrue("joined with the game running", gone(5_000, dead(6_000, "4D5307F1")))
+        assertFalse("staged after it was gone: for the next one", gone(6_001, dead(6_000, "4D5307F1")))
+        assertFalse("the room of another game", gone(900, dead(6_000, "454109BA")))
+        assertFalse("no game died", gone(900))
+        assertFalse("no file", gone(0, dead(6_000, "4D5307F1")))
     }
 
     @Test fun aFileIsWrittenAndReplaced() {

@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 
 /** Who proposed a change. */
 @Serializable
-enum class Source { RULE, QUESTION, GUARD }
+enum class Source { RULE, GUARD }
 
 @Serializable
 enum class State {

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
+import xendroid.compose.sessions.SessionRun
 import java.io.File
 
 /**
@@ -87,6 +88,15 @@ object StagedP2pWorkerStore {
 
     fun clear(context: Context) {
         runCatching { fileFor(context).delete() }
+    }
+
+    /** A game that crashed or was killed could not leave its room: done here for the runs just found [dead]. */
+    fun leaveAfter(context: Context, dead: List<SessionRun>) {
+        if (dead.isEmpty()) return
+        val session = load(context) ?: return
+        if (!roomOfDeadGame(fileFor(context).lastModified(), session::isFor, dead)) return
+        clear(context)
+        leave(session)
     }
 }
 

@@ -7,6 +7,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import xendroid.compose.sessions.SessionRun
 import java.io.File
 
 /** Writes [text] over [target] through a temporary file; false when it is not on disk. */
@@ -23,6 +24,13 @@ internal fun replaceFileText(target: File, text: String): Boolean {
 
 /** [staged] when the host's loop never took it over ([joined] is its token): whoever drops the file must leave it too. */
 fun <R> unclaimedRoom(staged: R?, joined: String?, tokenOf: (R) -> String): R? = staged?.takeIf { tokenOf(it) != joined }
+
+/**
+ * Whether a room staged at [stagedAt] belonged to a game that died without leaving it, among the runs just found
+ * dead: one staged after the last sign of the game waits for the next one.
+ */
+fun roomOfDeadGame(stagedAt: Long, isFor: (String?) -> Boolean, dead: List<SessionRun>): Boolean =
+    stagedAt > 0 && dead.any { stagedAt <= it.lastSeenAt && isFor(it.titleId) }
 
 /** The session to leave for the room a screen knows by [token]: the staged one, which has the server it was joined on. */
 fun <R> sessionToLeave(staged: R?, token: String, tokenOf: (R) -> String, fallback: () -> R?): R? =

@@ -186,7 +186,7 @@ internal fun endingText(run: SessionRun): Int {
     val reason = run.endReason.orEmpty()
     return when {
         reason.contains("GPU device lost", ignoreCase = true) -> R.string.adv_end_gpu
-        reason == "cancelled while starting" -> R.string.adv_end_cancelled
+        reason == SessionAdvice.CANCELLED -> R.string.adv_end_cancelled
         reason.startsWith("The emulator could not open the game's file") -> R.string.adv_end_file
         reason == OutsideKill.MEMORY_REASON -> R.string.adv_end_memory
         reason.startsWith("killed") -> R.string.adv_end_outside

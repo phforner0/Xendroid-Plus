@@ -110,6 +110,12 @@ class LaunchOptionsTest {
         assertTrue(LaunchOptions(noPatches = true).asChosen().copy(launchModule = "y.xex").chosen)
     }
 
+    @Test fun a_launch_for_an_online_room_is_known_by_its_options() {
+        assertTrue(LaunchOptions.withoutPatches(LaunchOptions(noPatches = true, launchModule = "y.xex").toArgs(emptyList())))
+        assertFalse(LaunchOptions.withoutPatches(LaunchOptions(launchModule = "y.xex").toArgs(emptyList())))
+        assertFalse(LaunchOptions.withoutPatches(LaunchOptions.onceWithPatches(emptyList())))
+    }
+
     /** The patches panel's restart, for a game opened "without patches" by the launch's options or by a once. */
     @Test fun the_restart_for_patches_turns_them_on_over_the_launch() {
         val own = listOf("--widescreen=true", "--apply_patches=false")

@@ -109,8 +109,7 @@ class MainActivity : ComponentActivity() {
         // close it whenever the library comes back, not only when the app process starts.
         lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
-                xendroid.compose.sessions.SessionRuns.store()
-                    .reconcile(xendroid.compose.sessions.SessionRuns.fates(applicationContext))
+                xendroid.compose.sessions.SessionRuns.closeDead(applicationContext)
             }.onFailure { Log.w("MainActivity", "Closing the runs of ended game processes failed", it) }
         }
     }
@@ -289,8 +288,7 @@ class MainActivity : ComponentActivity() {
                 runCatching { SessionLogs.startAppSession(appContext) }
                 // Close game runs whose :emu process died without finishing them.
                 runCatching {
-                    xendroid.compose.sessions.SessionRuns.store()
-                        .reconcile(xendroid.compose.sessions.SessionRuns.fates(appContext))
+                    xendroid.compose.sessions.SessionRuns.closeDead(appContext)
                 }
 
                 // Pre-warm so settings doesn't pay the delay-load System.loadLibrary.
