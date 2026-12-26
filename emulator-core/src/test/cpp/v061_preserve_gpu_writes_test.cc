@@ -296,14 +296,21 @@ void TestUploadedBytesNotPreserved() {
   memory.CpuWrite(kBase);
   PRESERVE_CHECK(memory.TakePreserved({}));
 
-  // Nor when it replaces all that the GPU wrote in the page before...
+  // Its range is what it may write: the readback delivers only what it changed,
+  // so what a resolve left there is still only in the GPU's copy...
   memory.RangeWrittenByGpu(kBase + 0x40, 0x40);
-  memory.RangeWrittenByGpu(kBase + 0x40, 0x40, true, true);
+  memory.RangeWrittenByGpu(kBase, uint32_t(g_page_size) * 2, true, true);
   memory.CpuWrite(kBase + 0x800);
-  PRESERVE_CHECK(memory.TakePreserved({}));
-  // ...or only a part of it.
+  PRESERVE_CHECK(memory.TakePreserved({{kBase + 0x40, 0x40}}));
+  // ...and nothing else of the range is.
   memory.RangeWrittenByGpu(kBase + 0x40, 0x40);
   memory.RangeWrittenByGpu(kBase + 0x60, 0x40, true, true);
+  memory.CpuWrite(kBase + 0x800);
+  PRESERVE_CHECK(memory.TakePreserved({{kBase + 0x40, 0x40}}));
+
+  // What isn't in the buffer at all replaces it.
+  memory.RangeWrittenByGpu(kBase + 0x40, 0x40);
+  memory.RangeWrittenByGpu(kBase + 0x60, 0x40, true, true, true);
   memory.CpuWrite(kBase + 0x800);
   PRESERVE_CHECK(memory.TakePreserved({{kBase + 0x40, 0x20}}));
 }

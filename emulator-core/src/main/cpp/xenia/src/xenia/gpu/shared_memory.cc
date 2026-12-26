@@ -632,7 +632,8 @@ void SharedMemory::FireWatches(uint32_t page_first, uint32_t page_last,
 }
 
 void SharedMemory::RangeWrittenByGpu(uint32_t start, uint32_t length,
-                                     bool written_to_buffer, bool read_back) {
+                                     bool written_to_buffer, bool read_back,
+                                     bool outside_buffer) {
   if (length == 0 || start >= kBufferSize) {
     return;
   }
@@ -652,7 +653,7 @@ void SharedMemory::RangeWrittenByGpu(uint32_t start, uint32_t length,
   // written_to_buffer also marks it GPU-authoritative, which must not happen
   // when the write went to guest RAM instead - that would keep the buffer's
   // stale copy across cache clears.
-  MakeRangeValid(start, length, written_to_buffer, read_back);
+  MakeRangeValid(start, length, written_to_buffer, read_back, outside_buffer);
 }
 
 bool SharedMemory::AllocateSparseHostGpuMemoryRange(
@@ -777,7 +778,8 @@ void SharedMemory::ClearGpuWrittenUnits(uint32_t start, uint32_t length) {
 }
 
 void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length,
-                                  bool written_by_gpu, bool read_back) {
+                                  bool written_by_gpu, bool read_back,
+                                  bool outside_buffer) {
   if (length == 0 || start >= kBufferSize) {
     return;
   }
@@ -792,11 +794,13 @@ void SharedMemory::MakeRangeValid(uint32_t start, uint32_t length,
     auto global_lock = global_critical_region_.Acquire();
 
     if (written_by_gpu) {
-      if (read_back) {
-        // The readback delivers the bytes the export changed to guest memory
-        // itself; the host copy of this range may be older than guest memory.
+      if (outside_buffer) {
         ClearGpuWrittenUnits(start, length);
-      } else {
+      } else if (!read_back) {
+        // The bytes an export read back changes reach guest memory by the
+        // readback, so they aren't added - but it only changes some of its
+        // range, and those a resolve left there are still only in the GPU's
+        // copy.
         if (cvars::shared_memory_preserve_gpu_writes) {
           EnsureGpuWrittenUnits();
         }

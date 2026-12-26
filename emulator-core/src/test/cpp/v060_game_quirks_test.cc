@@ -110,6 +110,7 @@ int g_failures = 0;
   } while (0)
 
 constexpr uint32_t kBattlefield3 = 0x45410950;
+constexpr uint32_t kBattlefield4 = 0x454109BA;
 constexpr uint32_t kBattlefield2ModernCombat = 0x454107DB;
 constexpr uint32_t kFable2 = 0x4D5307F1;
 constexpr uint32_t kCallOfDutyWorldAtWar = 0x4156081C;
@@ -195,6 +196,13 @@ void TestBattlefield3(Launcher& launcher) {
 
   // For the others it costs frames for nothing.
   launcher.Launch(kNoQuirks);
+  CHECK_EQ(cvars::memexport_enable, false);
+
+  // Battlefield 4 loads the same way.
+  launcher.Launch(kBattlefield4);
+  CHECK_EQ(cvars::memexport_enable, true);
+  launcher.SaveForTitle(kBattlefield4, "[GPU]\nmemexport_enable = false\n");
+  launcher.Launch(kBattlefield4);
   CHECK_EQ(cvars::memexport_enable, false);
 
   // The choice of the user for this game wins, in either direction.

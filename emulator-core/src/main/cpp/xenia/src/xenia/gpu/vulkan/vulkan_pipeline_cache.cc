@@ -2004,12 +2004,20 @@ VkPipeline VulkanPipelineCache::ResolvePipelineForReplay(
     return VK_NULL_HANDLE;
   }
   if (expedite_on_replay) {
-    if (IsInAsyncReplayThread()) {
-      // Async Submit & Replay Worker NEVER calls ExpeditePipeline() /
-      // CreateQueuedPipeline(..., nullptr); wait on creation_threads_ instead.
-      WaitForPipelineCompletionFromWorker(pipeline);
+    auto expedite = [&]() {
+      if (IsInAsyncReplayThread()) {
+        // Async Submit & Replay Worker NEVER calls ExpeditePipeline() /
+        // CreateQueuedPipeline(..., nullptr); wait on creation_threads_ instead.
+        WaitForPipelineCompletionFromWorker(pipeline);
+      } else {
+        ExpeditePipeline(pipeline);
+      }
+      return true;
+    };
+    if (wait_budget) {
+      wait_budget->AwaitUnlimited(expedite);
     } else {
-      ExpeditePipeline(pipeline);
+      expedite();
     }
   } else if (wait_budget) {
     wait_budget->Await(timeout_ms, frame_limit_ms, [&](uint32_t wait_ms) {

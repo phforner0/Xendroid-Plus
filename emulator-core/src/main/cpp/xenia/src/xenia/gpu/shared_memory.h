@@ -783,9 +783,14 @@ class SharedMemory {
   // itself, so a guest write faulting in
   // between can't see the pages as preserved. Another GPU write of the pages
   // makes them preserved again, and pages that one (a resolve) left valid only
-  // in the GPU's copy stay preserved under an export.
+  // in the GPU's copy stay preserved under an export, with the bytes that were
+  // the GPU's: the export may change only a few of its range, or none.
+  // outside_buffer: with read_back, the new data of the whole range isn't in the
+  // shared memory host copy at all (a scaled resolve), so nothing the GPU wrote
+  // there before is worth preserving.
   void RangeWrittenByGpu(uint32_t start, uint32_t length,
-                         bool written_to_buffer = true, bool read_back = false);
+                         bool written_to_buffer = true, bool read_back = false,
+                         bool outside_buffer = false);
 
  protected:
   SharedMemory(Memory& memory);
@@ -826,7 +831,7 @@ class SharedMemory {
 
   // Mark the memory range as updated and protect it.
   void MakeRangeValid(uint32_t start, uint32_t length, bool written_by_gpu,
-                      bool read_back = false);
+                      bool read_back = false, bool outside_buffer = false);
 
   // Records XXH3 upload hashes for dynamically unwatched pages in
   // [page_first, page_first + page_count) before copying guest RAM.

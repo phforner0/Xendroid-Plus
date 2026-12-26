@@ -249,9 +249,11 @@ DEFINE_uint32(
     vulkan_async_color_wait_frame_ms, 32,
     "Maximum milliseconds spent in the waits of vulkan_async_color_wait_ms in a "
     "frame, as each draw waits for its own pipeline: 15 new ones held the frame "
-    "for 240 ms. Past it, draws are dropped until their pipelines are ready, "
-    "except the first of a depth-only vertex shader (0 = no limit). Read per "
-    "draw (debug.xendroid.color_wait_frame_ms on Android).",
+    "for 240 ms. Past it, draws are dropped until their pipelines are ready "
+    "(0 = no limit). A draw that would be missing for good, such as the first "
+    "of a depth-only vertex shader, waits for as long as it takes, which counts "
+    "in the time of the frame. Read per draw "
+    "(debug.xendroid.color_wait_frame_ms on Android).",
     "Vulkan");
 
 DEFINE_bool(
@@ -9528,7 +9530,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     }
     if (pipeline_wait_reason) {
       const uint64_t wait_start = xe::Clock::QueryHostTickCount();
-      const bool pipeline_ready = pipeline_cache_->ExpeditePipeline(pipeline);
+      // Never cut short, but the frame's other waits have that much less time.
+      record_pipeline_wait_budget_.BeginFrame(frame_current_);
+      const bool pipeline_ready = record_pipeline_wait_budget_.AwaitUnlimited(
+          [&]() { return pipeline_cache_->ExpeditePipeline(pipeline); });
       static std::atomic<uint32_t> logged{0};
       if (logged.fetch_add(1, std::memory_order_relaxed) < 64) {
         XELOGI(
@@ -9576,9 +9581,7 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       const uint32_t wait_draw_ms = draw_cuts::ColdPipelineWaitMs(
           pixel_shader != nullptr, normalized_color_mask, vertex_shader_drawn,
           cvars::vulkan_async_color_wait_ms);
-      const uint32_t wait_frame_ms = draw_cuts::ColdPipelineWaitFrameLimitMs(
-          pixel_shader != nullptr, vertex_shader_drawn,
-          cvars::vulkan_async_color_wait_frame_ms);
+      const uint32_t wait_frame_ms = cvars::vulkan_async_color_wait_frame_ms;
       if (bind_on_replay) {
         replay_wait_ms = wait_draw_ms;
         replay_wait_frame_ms = wait_frame_ms;

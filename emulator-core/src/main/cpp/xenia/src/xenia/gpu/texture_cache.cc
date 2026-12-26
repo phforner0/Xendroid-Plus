@@ -409,7 +409,7 @@ void TextureCache::MarkRangeAsResolved(uint32_t start_unscaled,
   // guest memory (the pages are watched for invalidation only): mark them
   // preserve-exempt, like the pages of exports read back into guest memory.
   shared_memory().RangeWrittenByGpu(start_unscaled, length_unscaled,
-                                    true, resolution_scaled);
+                                    true, resolution_scaled, resolution_scaled);
 }
 
 uint32_t TextureCache::GuestToHostSwizzle(uint32_t guest_swizzle,

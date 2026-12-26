@@ -963,17 +963,8 @@ inline uint32_t ColdPipelineWaitMs(bool has_pixel_shader,
              : 0u;
 }
 
-// Limit of the bounded waits of a frame for a draw that waits, 0 for none. The
-// first draw of a depth-only vertex shader has none: a shadow map rendered only
-// once would stay without it for good.
-inline uint32_t ColdPipelineWaitFrameLimitMs(bool has_pixel_shader,
-                                             bool vertex_shader_drawn,
-                                             uint32_t frame_limit_ms) {
-  return !has_pixel_shader && !vertex_shader_drawn ? 0u : frame_limit_ms;
-}
-
-// Time spent in the bounded waits for cold pipelines in a frame, which add up as
-// each draw waits for its own. Not thread-safe: one for each thread that waits.
+// Time spent in the waits for cold pipelines in a frame, which add up as each
+// draw waits for its own. Not thread-safe: one for each thread that waits.
 class ColdPipelineWaitBudget {
  public:
   void BeginFrame(uint64_t frame) {
@@ -996,9 +987,9 @@ class ColdPipelineWaitBudget {
 
   // Calls wait(milliseconds), with 0 if the frame has no time left, and returns
   // its result.
-  template <typename Wait, typename NowNs>
+  template <typename Wait, typename Now>
   bool Await(uint32_t wait_ms, uint32_t frame_limit_ms, Wait&& wait,
-             NowNs&& now_ns) {
+             Now&& now_ns) {
     const uint64_t begin_ns = now_ns();
     const bool ready = wait(AllowedWaitMs(wait_ms, frame_limit_ms));
     spent_ns_ += now_ns() - begin_ns;
@@ -1006,14 +997,29 @@ class ColdPipelineWaitBudget {
   }
   template <typename Wait>
   bool Await(uint32_t wait_ms, uint32_t frame_limit_ms, Wait&& wait) {
-    return Await(wait_ms, frame_limit_ms, std::forward<Wait>(wait), []() {
-      return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                          std::chrono::steady_clock::now().time_since_epoch())
-                          .count());
-    });
+    return Await(wait_ms, frame_limit_ms, std::forward<Wait>(wait), NowNs);
+  }
+
+  // Calls wait() for a draw that can't be dropped (a shadow map rendered only
+  // once would stay without it for good, #163): it takes the time it needs, out
+  // of the time of the draws that can.
+  template <typename Wait, typename Now>
+  bool AwaitUnlimited(Wait&& wait, Now&& now_ns) {
+    return Await(0, 0, [&wait](uint32_t) { return wait(); },
+                 std::forward<Now>(now_ns));
+  }
+  template <typename Wait>
+  bool AwaitUnlimited(Wait&& wait) {
+    return AwaitUnlimited(std::forward<Wait>(wait), NowNs);
   }
 
  private:
+  static uint64_t NowNs() {
+    return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count());
+  }
+
   uint64_t frame_ = UINT64_MAX;
   uint64_t spent_ns_ = 0;
 };

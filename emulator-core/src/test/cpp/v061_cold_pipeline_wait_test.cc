@@ -30,7 +30,6 @@ namespace {
   } while (false)
 
 using xe::gpu::draw_cuts::ColdPipelineWaitBudget;
-using xe::gpu::draw_cuts::ColdPipelineWaitFrameLimitMs;
 using xe::gpu::draw_cuts::ColdPipelineWaitMs;
 
 constexpr uint32_t kWaitMs = 16;
@@ -60,8 +59,7 @@ struct Frame {
     const bool ready = budget.Await(
         ColdPipelineWaitMs(has_pixel_shader, has_pixel_shader ? 0xFu : 0u,
                            vertex_shader_drawn, kWaitMs),
-        ColdPipelineWaitFrameLimitMs(has_pixel_shader, vertex_shader_drawn,
-                                     frame_limit_ms),
+        frame_limit_ms,
         [&](uint32_t wait_ms) {
           ++calls;
           draw_ms = wait_ms;
@@ -72,6 +70,16 @@ struct Frame {
     COLD_CHECK(!ready);
     waited_ms += draw_ms;
     return draw_ms;
+  }
+
+  // A draw that can't be dropped, such as the first of a shadow map (#163).
+  void DrawForGood(uint32_t takes_ms) {
+    COLD_CHECK(budget.AwaitUnlimited(
+        [&]() {
+          now_ns += uint64_t(takes_ms) * 1000000u;
+          return true;
+        },
+        [&]() { return now_ns; }));
   }
 };
 
@@ -90,20 +98,19 @@ void TestFrameLimit() {
   // Still called with no time left, to move the pipeline ahead in the queue.
   COLD_CHECK(frame.calls == 15);
 
-  // A shadow map rendered only once isn't lost to the limit (#163)...
-  COLD_CHECK(frame.Draw(false, false) == kWaitMs);
-  // ...while the later draws of its shader don't wait, as before, but do ask for
-  // the pipeline: Gears of War 3 had one missing for the 20 s of the preload.
-  COLD_CHECK(frame.calls == 16);
+  // Draws only writing depth don't wait, but do ask for the pipeline: Gears of
+  // War 3 had one missing for the 20 s of the preload.
   COLD_CHECK(frame.Draw(false, true) == 0);
-  COLD_CHECK(frame.calls == 17);
+  COLD_CHECK(frame.calls == 16);
   COLD_CHECK(frame.Draw(true, false) == 0);
 
-  // The next frame has its own time, which the unlimited wait also takes.
+  // The next frame has its own time. A shadow map rendered only once isn't lost
+  // to the limit, but the others don't wait on top of it.
   budget.BeginFrame(2);
   Frame next{budget, now_ns, kFrameLimitMs};
-  COLD_CHECK(next.Draw(true, true) == kWaitMs);
-  COLD_CHECK(next.Draw(false, false) == kWaitMs);
+  next.DrawForGood(20);
+  COLD_CHECK(next.Draw(true, true) == kFrameLimitMs - 20);
+  next.DrawForGood(20);
   COLD_CHECK(next.Draw(true, true) == 0);
 
   // A pipeline ready early leaves the rest of the time to the others.

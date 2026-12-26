@@ -296,7 +296,9 @@ void TestColdPipelineWaitWiring(const fs::path& vk_dir) {
       FunctionBody(
           pcache_cc,
           "VkPipeline VulkanPipelineCache::ResolvePipelineForReplay("),
-      {"} else if (wait_budget) {",
+      {"WaitForPipelineCompletionFromWorker(pipeline);",
+       "ExpeditePipeline(pipeline);", "wait_budget->AwaitUnlimited(expedite);",
+       "} else if (wait_budget) {",
        "wait_budget->Await(timeout_ms, frame_limit_ms",
        "WaitForPipeline(pipeline, wait_ms)", "} else {",
        "WaitForPipeline(pipeline, timeout_ms)"}));
@@ -310,10 +312,13 @@ void TestColdPipelineWaitWiring(const fs::path& vk_dir) {
       {"} else if (!pixel_shader && !vertex_shader_drawn &&",
        "replay_expedite_pipeline = true;",
        "pipeline_wait_reason = \"first draw of a depth-only shader\";",
-       "} else if (bind_on_replay) {", "ExpeditePipeline(pipeline)"}));
+       "} else if (bind_on_replay) {",
+       "record_pipeline_wait_budget_.BeginFrame(frame_current_);",
+       "record_pipeline_wait_budget_.AwaitUnlimited(",
+       "ExpeditePipeline(pipeline)"}));
   GPU_ASYNC_CHECK(HasInOrder(
       FunctionBody(cp_cc, "bool VulkanCommandProcessor::IssueDraw("),
-      {"draw_cuts::ColdPipelineWaitFrameLimitMs(",
+      {"wait_frame_ms = cvars::vulkan_async_color_wait_frame_ms;",
        "replay_wait_ms = wait_draw_ms;",
        "replay_wait_frame_ms = wait_frame_ms;",
        "record_pipeline_wait_budget_.BeginFrame(frame_current_);",
