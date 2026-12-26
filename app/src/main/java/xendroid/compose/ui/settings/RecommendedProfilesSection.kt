@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -28,6 +27,7 @@ import xendroid.compose.settings.GameSettingsViewModel.ProfilesState
 import xendroid.compose.settings.ConfigValueShape
 import xendroid.compose.settings.Setting
 import xendroid.compose.settings.SettingsSchema
+import xendroid.compose.ui.design.XdAlertDialog
 
 /** C05: the game's recommended settings, where they come from and why, and the way back. */
 @Composable
@@ -90,7 +90,7 @@ private fun ProfileBlock(loaded: LoadedProfile, facts: DeviceFacts?, enabled: Bo
 fun ProfilePreviewDialog(preview: ProfilePreview, onConfirm: () -> Unit, onDismiss: () -> Unit) {
     val writes = preview.plan.writes.size
     val restore = preview is ProfilePreview.Restore
-    AlertDialog(
+    XdAlertDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(when (preview) {

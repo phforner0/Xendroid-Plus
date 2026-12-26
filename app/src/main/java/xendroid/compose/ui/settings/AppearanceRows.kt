@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -34,6 +33,7 @@ import java.text.NumberFormat
 import xendroid.compose.R
 import xendroid.compose.settings.AppLanguage
 import xendroid.compose.settings.AppLanguageStore
+import xendroid.compose.ui.design.XdAlertDialog
 import xendroid.compose.ui.theme.UiScale
 import xendroid.compose.ui.theme.UiScaleStore
 import xendroid.compose.ui.theme.UiScaling
@@ -119,7 +119,7 @@ internal fun AppLanguageRow() {
         trailingContent = { TextButton(onClick = { choosing = true }) { Text(stringResource(R.string.app_language_change)) } },
     )
     if (!choosing) return
-    AlertDialog(
+    XdAlertDialog(
         onDismissRequest = { choosing = false },
         title = { Text(stringResource(R.string.app_language_title)) },
         text = {

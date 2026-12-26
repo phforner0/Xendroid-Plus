@@ -12,7 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
@@ -28,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import xendroid.compose.compatibility.CompatStatus
+import xendroid.compose.ui.design.XdAlertDialog
 import xendroid.compose.ui.design.XdSize
 import xendroid.compose.ui.design.controllerLeaves
 import xendroid.compose.ui.design.focusRing
@@ -41,7 +41,7 @@ fun CompatibilityRatingDialog(
 ) {
     var selected by rememberSaveable { mutableStateOf(current) }
     var note by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
+    XdAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.rate_title)) },
         text = {

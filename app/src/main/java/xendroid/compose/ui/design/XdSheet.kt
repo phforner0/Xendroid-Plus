@@ -44,6 +44,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -372,9 +373,18 @@ fun XdDialogEdgeToEdge(swapConfirmInput: Boolean = true) {
             }
         }
     }
+    if (swapConfirmInput) XdDialogPadKeys()
+}
+
+/**
+ * A and B in a dialog's window as the player has them (a Sony pad's places, "swap A and B"): a
+ * Dialog does not get the activity's translation. Call it inside the Dialog's content.
+ */
+@Composable
+private fun XdDialogPadKeys() {
+    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
     val swap = LocalSwapConfirm.current
-    DisposableEffect(window, swap, swapConfirmInput) {
-        if (!swapConfirmInput) return@DisposableEffect onDispose {}
+    DisposableEffect(window, swap) {
         val original = window.callback ?: return@DisposableEffect onDispose {}
         val wrapped = object : Window.Callback by original {
             override fun dispatchKeyEvent(rawEvent: KeyEvent): Boolean {
@@ -397,6 +407,22 @@ fun XdDialogEdgeToEdge(swapConfirmInput: Boolean = true) {
         }
     }
 }
+
+/** Material's AlertDialog, looking as it does, with [XdDialogPadKeys] in its window. */
+@Composable
+fun XdAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+) = AlertDialog(
+    onDismissRequest = onDismissRequest,
+    confirmButton = { XdDialogPadKeys(); confirmButton() },
+    dismissButton = dismissButton,
+    title = title,
+    text = text,
+)
 
 /**
  * A tap target and nothing more (a scrim, which closes what is over it, and a panel's body, which

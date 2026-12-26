@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -15,11 +14,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import xendroid.compose.sessions.RunReport
 import xendroid.compose.sessions.RunReports
+import xendroid.compose.ui.design.XdAlertDialog
 
 /** C06: the user sees what a run report contains before anything leaves the device. */
 @Composable
 fun RunReportDialog(report: RunReport, busy: Boolean, onShare: () -> Unit, onDismiss: () -> Unit) {
-    AlertDialog(
+    XdAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.lib_share_report)) },
         text = {

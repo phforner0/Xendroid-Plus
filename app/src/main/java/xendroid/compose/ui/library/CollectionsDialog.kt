@@ -12,7 +12,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import xendroid.compose.data.GameCollection
 import xendroid.compose.data.GameCollections
+import xendroid.compose.ui.design.XdAlertDialog
 import xendroid.compose.ui.design.XdSize
 import xendroid.compose.ui.design.controllerLeaves
 import xendroid.compose.ui.design.focusRing
@@ -52,7 +52,7 @@ fun CollectionsDialog(
     var newName by remember { mutableStateOf("") }
     var confirmDelete by remember { mutableStateOf<String?>(null) }
     confirmDelete?.let { name ->
-        AlertDialog(
+        XdAlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text(stringResource(R.string.col_delete_title, name)) },
             text = { Text(stringResource(R.string.col_delete_text)) },
@@ -60,7 +60,7 @@ fun CollectionsDialog(
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(stringResource(R.string.common_cancel)) } },
         )
     }
-    AlertDialog(
+    XdAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.col_title, gameName)) },
         text = {

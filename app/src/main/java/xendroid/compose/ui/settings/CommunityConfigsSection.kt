@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +42,7 @@ import xendroid.compose.compatibility.LoadedProfile
 import xendroid.compose.settings.GameSettingsViewModel.CommunityState
 import xendroid.compose.settings.SettingsSchema
 import xendroid.compose.ui.design.Xd
+import xendroid.compose.ui.design.XdAlertDialog
 import xendroid.compose.ui.design.controllerLeaves
 import xendroid.compose.ui.library.compatStatusText
 
@@ -114,7 +114,7 @@ fun CommunityConfigsCard(
         }
     }
     confirmDelete?.let { (id, name) ->
-        AlertDialog(
+        XdAlertDialog(
             onDismissRequest = { confirmDelete = null },
             text = { Text(stringResource(R.string.comm_delete_confirm, name)) },
             confirmButton = { TextButton(onClick = { confirmDelete = null; onDelete(id) }) { Text(stringResource(R.string.comm_delete)) } },
@@ -206,7 +206,7 @@ fun CommunityShareDialog(
     var result by rememberSaveable { mutableStateOf<CompatStatus?>(null) }
     val draft = draftOf(name, note, result)
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    AlertDialog(
+    XdAlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.comm_share)) },
         text = {
