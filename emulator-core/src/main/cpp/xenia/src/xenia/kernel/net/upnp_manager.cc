@@ -80,10 +80,8 @@ void UpnpManager::ResetIgdLocked() {
 }
 
 bool UpnpManager::Discover(const std::string& local_v4, int delay_ms) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  ResetIgdLocked();
-  last_error_.clear();
-
+  // Run blocking SSDP multicast discovery + HTTP IGD description fetch WITHOUT
+  // holding mutex_ so status readers (e.g. 1 Hz HUD polling) never stall for 2s.
   int err = UPNPDISCOVER_SUCCESS;
   const char* multicast_if = local_v4.empty() ? nullptr : local_v4.c_str();
   // Passing minissdpdsock="" skips /var/run/minissdpd.sock probing on
@@ -91,74 +89,98 @@ bool UpnpManager::Discover(const std::string& local_v4, int delay_ms) {
   UPNPDev* devlist = upnpDiscover(delay_ms, multicast_if, "",
                                   UPNP_LOCAL_PORT_ANY, 0, 2, &err);
   if (!devlist) {
-    status_ = IgdStatus::NoIgd;
-    last_error_ = "upnpDiscover returned no devices (err=" +
-                  std::to_string(err) + ")";
-    XELOGI("UPnP: {}", last_error_);
+    const std::string err_msg =
+        "upnpDiscover returned no devices (err=" + std::to_string(err) + ")";
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      ResetIgdLocked();
+      status_ = IgdStatus::NoIgd;
+      last_error_ = err_msg;
+    }
+    XELOGI("UPnP: {}", err_msg);
     return false;
   }
 
+  UPNPUrls new_urls = {};
+  IGDdatas new_data = {};
   char lanaddr[64] = {};
 #if MINIUPNPC_API_VERSION >= 18
   char wanaddr[64] = {};
-  const int igd_res = UPNP_GetValidIGD(devlist, &igd_->urls, &igd_->data,
-                                       lanaddr, sizeof(lanaddr), wanaddr,
+  const int igd_res = UPNP_GetValidIGD(devlist, &new_urls, &new_data, lanaddr,
+                                       sizeof(lanaddr), wanaddr,
                                        sizeof(wanaddr));
 #else
-  const int igd_res = UPNP_GetValidIGD(devlist, &igd_->urls, &igd_->data,
-                                       lanaddr, sizeof(lanaddr));
+  const int igd_res =
+      UPNP_GetValidIGD(devlist, &new_urls, &new_data, lanaddr, sizeof(lanaddr));
 #endif
   freeUPNPDevlist(devlist);
 
-  if (igd_res != UPNP_NO_IGD) {
-    igd_->urls_initialized = true;
-  }
-
-  lan_addr_ = lanaddr;
-#if MINIUPNPC_API_VERSION >= 18
-  wan_addr_ = wanaddr;
-#endif
-
+  IgdStatus new_status = IgdStatus::NoIgd;
   switch (igd_res) {
     case UPNP_CONNECTED_IGD:
-      status_ = IgdStatus::Connected;
+      new_status = IgdStatus::Connected;
       break;
     case UPNP_PRIVATEIP_IGD:
-      status_ = IgdStatus::PrivateIpIgd;
+      new_status = IgdStatus::PrivateIpIgd;
       break;
     case UPNP_DISCONNECTED_IGD:
-      status_ = IgdStatus::Disconnected;
+      new_status = IgdStatus::Disconnected;
       break;
     case UPNP_UNKNOWN_DEVICE:
-      status_ = IgdStatus::UnknownDevice;
+      new_status = IgdStatus::UnknownDevice;
       break;
     case UPNP_NO_IGD:
     default:
-      status_ = IgdStatus::NoIgd;
+      new_status = IgdStatus::NoIgd;
       break;
   }
 
-  if ((status_ == IgdStatus::Connected || status_ == IgdStatus::PrivateIpIgd) &&
-      wan_addr_.empty() && igd_->urls.controlURL &&
-      igd_->urls.controlURL[0] != '\0') {
+  std::string new_lan = lanaddr;
+  std::string new_wan;
+#if MINIUPNPC_API_VERSION >= 18
+  new_wan = wanaddr;
+#endif
+  if ((new_status == IgdStatus::Connected ||
+       new_status == IgdStatus::PrivateIpIgd) &&
+      new_wan.empty() && new_urls.controlURL &&
+      new_urls.controlURL[0] != '\0') {
     char ext_ip[40] = {};
-    if (UPNP_GetExternalIPAddress(igd_->urls.controlURL,
-                                  igd_->data.first.servicetype,
+    if (UPNP_GetExternalIPAddress(new_urls.controlURL,
+                                  new_data.first.servicetype,
                                   ext_ip) == UPNPCOMMAND_SUCCESS) {
-      wan_addr_ = ext_ip;
+      new_wan = ext_ip;
     }
   }
 
-  XELOGI("UPnP: IGD status={} lan={} wan={} 6fc={}", IgdStatusName(status_),
-         lan_addr_.empty() ? "<none>" : lan_addr_,
-         wan_addr_.empty() ? "<none>" : wan_addr_,
-         (igd_->urls.controlURL_6FC && igd_->urls.controlURL_6FC[0] != '\0')
-             ? "yes"
-             : "no");
+  const bool has_6fc =
+      (new_urls.controlURL_6FC && new_urls.controlURL_6FC[0] != '\0');
+  const bool ok =
+      (new_status == IgdStatus::Connected ||
+       new_status == IgdStatus::PrivateIpIgd);
+  const std::string new_err =
+      ok ? std::string()
+         : (std::string("IGD unavailable: ") + IgdStatusName(new_status));
 
-  if (status_ != IgdStatus::Connected && status_ != IgdStatus::PrivateIpIgd) {
-    last_error_ = std::string("IGD unavailable: ") + IgdStatusName(status_);
-    XELOGI("UPnP: {}", last_error_);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    ResetIgdLocked();
+    if (igd_res != UPNP_NO_IGD) {
+      igd_->urls = new_urls;
+      igd_->data = new_data;
+      igd_->urls_initialized = true;
+    }
+    status_ = new_status;
+    lan_addr_ = new_lan;
+    wan_addr_ = new_wan;
+    last_error_ = new_err;
+  }
+
+  XELOGI("UPnP: IGD status={} lan={} wan={} 6fc={}", IgdStatusName(new_status),
+         new_lan.empty() ? "<none>" : new_lan,
+         new_wan.empty() ? "<none>" : new_wan, has_6fc ? "yes" : "no");
+
+  if (!ok) {
+    XELOGI("UPnP: {}", new_err);
     return false;
   }
   return true;

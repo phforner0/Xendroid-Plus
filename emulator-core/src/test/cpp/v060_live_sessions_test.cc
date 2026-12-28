@@ -514,6 +514,13 @@ struct TestServer {
     if (line == "GET whoami") {
       return Json(200, fmt::format(R"({{"address":"{}"}})", client_address));
     }
+    if (line.starts_with("DELETE DeleteSessions/")) {
+      const std::string mac = line.substr(std::strlen("DELETE DeleteSessions/"));
+      std::erase_if(sessions, [&](const ServerSession& session) {
+        return session.mac_address == mac;
+      });
+      return Json(200, "{}");
+    }
     if (line == "DELETE DeleteSessions") {
       std::erase_if(sessions, [&](const ServerSession& session) {
         return session.host_address == client_address;
@@ -675,7 +682,11 @@ void PowerOn(const Console& console) {
   }
   state->xbox_live_api = std::make_unique<XLiveAPI>();
   state->xbox_live_api->InitAsync();
-  CHECK(server.WaitFor("DELETE DeleteSessions"));
+  std::string expected_mac;
+  for (const char* p = console.mac; *p; ++p) {
+    if (*p != ':') expected_mac.push_back(*p);
+  }
+  CHECK(server.WaitFor("DELETE DeleteSessions/" + expected_mac));
   CHECK(state->xbox_live_api->IsConnectedToServer());
 }
 
@@ -1129,6 +1140,69 @@ void TestBadAnswers() {
   CHECK(Result(0).info.hostAddress.wPortOnline == 0);
 }
 
+// Regression: two devices behind the same NAT/Wi-Fi share a public IP; the
+// second device powering on must delete only its own MAC's sessions.
+void TestSamePublicIpDoesNotWipeOtherMacSession() {
+  const auto room = HostRoom();
+  Console same_ip_guest = kGuest;
+  same_ip_guest.address = kHost.address;
+  PowerOn(same_ip_guest);
+  ResetTestMemory();
+  CHECK(Search() == X_ERROR_SUCCESS);
+  CHECK(Header().search_results_count == 1);
+  if (Header().search_results_count == 1) {
+    CheckRoom(Result(0), room->info, kBufferSize);
+  }
+}
+
+// Regression: SessionObjectJSON openPrivateSlotsCount must not clobber openPublicSlotsCount.
+void TestSessionOpenPrivateSlotsCount() {
+  xe::kernel::SessionObjectJSON obj;
+  CHECK(obj.BaseObjectJSON::Deserialize(
+      R"({"id":"8000000000000010","openPublicSlotsCount":3,"openPrivateSlotsCount":5})"));
+  CHECK(obj.OpenPublicSlotsCount() == 3);
+  CHECK(obj.OpenPrivateSlotsCount() == 5);
+}
+
+// Regression: PRESENCE | PEER_NETWORK lobby (without MATCHMAKING, e.g. GoW3 squad)
+// must preserve slot counts in GetSessionDetails instead of zeroing them.
+void TestPresenceLobbyPreservesSlotsInDetails() {
+  {
+    std::lock_guard<std::mutex> lock(server.mutex);
+    server.answers.clear();
+    server.sessions.clear();
+  }
+  ResetTestMemory();
+  PowerOn(kHost);
+  XSession lobby(kernel_state());
+  constexpr uint32_t kSquadFlags = HOST | PRESENCE | PEER_NETWORK;
+  CHECK(lobby.CreateSession(0, 4, 2, kSquadFlags, 0x100, 0x200) ==
+        X_ERROR_SUCCESS);
+  kernel_state()->RunDispatched();
+  XGI_SESSION_DETAILS req = {};
+  req.details_buffer_size = kBufferSize;
+  req.session_details_ptr = kBuffer;
+  CHECK(lobby.GetSessionDetails(&req) == X_ERROR_SUCCESS);
+  const auto* details =
+      TestMemory()->TranslateVirtual<XSESSION_LOCAL_DETAILS*>(kBuffer);
+  CHECK(details->MaxPublicSlots == 4);
+  CHECK(details->MaxPrivateSlots == 2);
+  CHECK(details->AvailablePublicSlots == 4);
+  CHECK(details->AvailablePrivateSlots == 2);
+}
+
+// Regression: XLiveAPI::GetStatusJson emits valid escaped JSON with config_ready=true.
+void TestStatusJsonEscapedAndConfigReady() {
+  PowerOn(kHost);
+  const std::string json_str = Live().GetStatusJson();
+  rapidjson::Document doc;
+  doc.Parse(json_str.c_str());
+  CHECK(!doc.HasParseError());
+  CHECK(doc.IsObject());
+  CHECK(doc.HasMember("config_ready") && doc["config_ready"].IsBool() &&
+        doc["config_ready"].GetBool());
+}
+
 }  // namespace
 
 int main() {
@@ -1144,6 +1218,10 @@ int main() {
   TestBufferSmallerThanTheResults();
   TestRoomThatIsGone();
   TestBadAnswers();
+  TestSamePublicIpDoesNotWipeOtherMacSession();
+  TestSessionOpenPrivateSlotsCount();
+  TestPresenceLobbyPreservesSlotsInDetails();
+  TestStatusJsonEscapedAndConfigReady();
   kernel_state()->xbox_live_api.reset();
   if (failures) {
     std::fprintf(stderr, "falhas: %d\n", failures);

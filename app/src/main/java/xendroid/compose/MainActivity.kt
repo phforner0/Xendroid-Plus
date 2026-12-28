@@ -196,30 +196,38 @@ class MainActivity : ComponentActivity() {
             is SystemLink.JoinInvite.P2pOffer -> parsed.invite
             else -> null
         }
-        // A token goes straight to the running game only when it is not meant for another title.
-        if (token != null && LiveInviteHandoff.forwardsSilently(
-                parsed,
-                LiveP2pBridgeStore.readRunning(this),
-                LiveP2pBridgeStore.isEmuRunning(this),
-            )
-        ) {
-            runCatching {
-                startActivity(
-                    Intent(this, EmulatorHostActivity::class.java).apply {
-                        action = EmulatorHostActivity.ACTION_APPLY_P2P_SIGNAL
-                        putExtra(EmulatorHostActivity.EXTRA_P2P_SIGNAL, token)
-                        putExtra(EmulatorHostActivity.EXTRA_LAUNCH_TOKEN, LaunchToken.get(filesDir))
-                        addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    }
-                )
-                toast.show(getString(R.string.mp_deeplink_forwarded))
-            }.onFailure {
-                Log.w("MainActivity", "Forwarding deep-link P2P signal failed", it)
-                pendingJoin = parsed
-            }
+        if (token == null) {
+            pendingJoin = parsed
             return true
         }
-        pendingJoin = parsed
+        // Check running :emu process and bridge JSON off the main thread before silently forwarding.
+        lifecycleScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val shouldForward = LiveInviteHandoff.forwardsSilently(
+                parsed,
+                LiveP2pBridgeStore.readRunning(this@MainActivity),
+                LiveP2pBridgeStore.isEmuRunning(this@MainActivity),
+            )
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                if (shouldForward) {
+                    runCatching {
+                        startActivity(
+                            Intent(this@MainActivity, EmulatorHostActivity::class.java).apply {
+                                action = EmulatorHostActivity.ACTION_APPLY_P2P_SIGNAL
+                                putExtra(EmulatorHostActivity.EXTRA_P2P_SIGNAL, token)
+                                putExtra(EmulatorHostActivity.EXTRA_LAUNCH_TOKEN, LaunchToken.get(filesDir))
+                                addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                            }
+                        )
+                        toast.show(getString(R.string.mp_deeplink_forwarded))
+                    }.onFailure {
+                        Log.w("MainActivity", "Forwarding deep-link P2P signal failed", it)
+                        pendingJoin = parsed
+                    }
+                } else {
+                    pendingJoin = parsed
+                }
+            }
+        }
         return true
     }
 

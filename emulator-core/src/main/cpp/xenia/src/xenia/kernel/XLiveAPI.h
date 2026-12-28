@@ -198,7 +198,7 @@ class XLiveAPI {
 
   void DeleteAllSessions();
 
-  void XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data);
+  bool XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data);
 
   SessionObjectJSON XSessionGet(uint64_t sessionId);
 

@@ -620,11 +620,11 @@ void HttpClient::CancelAll() {
 }
 
 void HttpClient::Shutdown() {
-  CancelAll();
   {
     std::lock_guard<std::mutex> lock(g_pool_init_mutex);
     g_shutdown_started = true;
   }
+  CancelAll();
   if (auto* http_pool = g_http_pool.load(std::memory_order_acquire)) {
     http_pool->Shutdown();
   }

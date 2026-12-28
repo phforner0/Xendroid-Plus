@@ -451,12 +451,24 @@ static void TestPresenceText() {
     std::memset(&title, 0xCC, sizeof(title));
     new (&title.presence) X_ONLINE_PRESENCE(received.ToOnlineRichPresence());
     const size_t kept = std::min<size_t>(length, 63);
-    EXPORT_CHECK(title.presence.cchRichPresence == kept * 2);
+    EXPORT_CHECK(title.presence.cchRichPresence == kept);
     for (size_t i = 0; i < 64; ++i) {
       EXPORT_CHECK(title.presence.wszRichPresence[i] ==
                    (i < kept ? u'a' : u'\0'));
     }
+
+    X_ONLINE_FRIEND peer = received.GetFriendPresence();
+    EXPORT_CHECK(peer.cchRichPresence == kept);
+    for (size_t i = 0; i < 64; ++i) {
+      EXPORT_CHECK(peer.wszRichPresence[i] == (i < kept ? u'a' : u'\0'));
+    }
   }
+
+  // Malformed JSON types in FriendsPresenceObjectJSON must not crash.
+  FriendsPresenceObjectJSON batch;
+  EXPORT_CHECK(batch.Deserialize(
+      R"([1,null,"bad",{"xuid":42,"gamertag":99,"state":"x","richPresence":[]}])"));
+  EXPORT_CHECK(batch.PlayersPresence().size() == 1);
 }
 
 int main() {

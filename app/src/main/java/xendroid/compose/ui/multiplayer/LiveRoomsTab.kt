@@ -145,6 +145,8 @@ internal fun LiveRooms(
     onClearFilter: () -> Unit,
     onRefresh: () -> Unit,
     onJoinAndPlay: (Game) -> Unit,
+    strictNat: Boolean = false,
+    onSwitchToSystemLink: (() -> Unit)? = null,
 ) {
     val shown = remember(titles, filterTitleId) {
         if (filterTitleId == null) titles
@@ -171,6 +173,20 @@ internal fun LiveRooms(
                     XdChip(text = stringResource(R.string.mp_lobbies_filter_title, filterTitleId), selected = true, onClick = onClearFilter, modifier = TouchTarget)
                 }
             }
+            if (strictNat) {
+                XdNote(stringResource(R.string.mp_live_strict_nat_note), tone = NoteTone.WARN)
+                if (onSwitchToSystemLink != null) {
+                    XdButton(
+                        text = stringResource(R.string.mp_switch_to_system_link),
+                        icon = XdIcons.wifi,
+                        kind = XdButtonKind.SECONDARY,
+                        size = XdButtonSize.SM,
+                        modifier = TouchTarget,
+                        onClick = onSwitchToSystemLink,
+                    )
+                }
+            }
+            XdNote(stringResource(R.string.mp_live_invites_note), tone = NoteTone.MUTED)
             if (error != null) {
                 XdNote(stringResource(R.string.mp_lobbies_offline, error), tone = NoteTone.WARN)
             } else if (!loading && shown.isEmpty()) {

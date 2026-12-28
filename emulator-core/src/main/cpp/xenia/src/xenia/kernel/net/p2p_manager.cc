@@ -441,7 +441,8 @@ void P2pManager::CloseInjectorSocket() {
 
 std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
     uint32_t peer_virtual_ip, const std::string& stun_server,
-    uint16_t* chosen_local_port_out, bool enable_upnp) {
+    uint16_t* chosen_local_port_out, bool enable_upnp,
+    const std::string& remote_sdp) {
   EnsureReaperThread();
   std::string stun_host;
   uint16_t stun_port = stun::kDefaultPort;
@@ -497,9 +498,28 @@ std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
   // CSPRNG ufrag & pwd (override defaults with platform CSPRNG tokens).
   const std::string ufrag = GenerateIceToken(8);
   const std::string pwd = GenerateIceToken(24);
-  juice_set_local_ice_attributes(agent.get(), ufrag.c_str(), pwd.c_str());
+  auto prepare_and_gather = [&](const std::shared_ptr<juice_agent_t>& a) -> bool {
+    if (!a) {
+      return false;
+    }
+    juice_set_local_ice_attributes(a.get(), ufrag.c_str(), pwd.c_str());
+    // In libjuice, agent_gather_candidates() forces AGENT_MODE_CONTROLLING if
+    // mode is still UNKNOWN, whereas agent_set_remote_description() sets
+    // AGENT_MODE_CONTROLLED. Apply the Host's remote SDP *before* gathering on
+    // the Client so Host is CONTROLLING and Client is CONTROLLED (zero role
+    // conflict).
+    if (!remote_sdp.empty()) {
+      if (juice_set_remote_description(a.get(), remote_sdp.c_str()) !=
+          JUICE_ERR_SUCCESS) {
+        XELOGE("P2P: Client juice_set_remote_description failed");
+        return false;
+      }
+      juice_set_remote_gathering_done(a.get());
+    }
+    return juice_gather_candidates(a.get()) == JUICE_ERR_SUCCESS;
+  };
 
-  if (juice_gather_candidates(agent.get()) != JUICE_ERR_SUCCESS) {
+  if (!prepare_and_gather(agent)) {
     // Retry once with unconstrained ephemeral port in case probed_port raced.
     agent.reset();
     token = new CallbackToken{this, session};
@@ -508,10 +528,7 @@ std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
     cfg.local_port_range_end = 0;
     cfg.user_ptr = token;
     agent = wrap_agent(juice_create(&cfg), token);
-    if (agent) {
-      juice_set_local_ice_attributes(agent.get(), ufrag.c_str(), pwd.c_str());
-    }
-    if (!agent || juice_gather_candidates(agent.get()) != JUICE_ERR_SUCCESS) {
+    if (!prepare_and_gather(agent)) {
       agent.reset();
       return nullptr;
     }
@@ -733,26 +750,17 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
   local_virtual_ip_.store(my_vip);
   active_.store(true);
 
+  const std::string remote_sdp = systemlink::p2p::BuildSdp(remote_desc);
   uint16_t local_port = 0;
   auto session = CreateAgentSession(systemlink::p2p::kHostVirtualIp,
-                                    stun_server, &local_port, enable_upnp);
+                                    stun_server, &local_port, enable_upnp,
+                                    remote_sdp);
   auto agent = session ? session->GetAgent() : nullptr;
   if (!session || !agent) {
     XELOGE("P2P: failed to create Client ICE agent");
-    Shutdown();
+    ResetSession();
     return {};
   }
-
-  const std::string remote_sdp = systemlink::p2p::BuildSdp(remote_desc);
-  if (juice_set_remote_description(agent.get(), remote_sdp.c_str()) !=
-      JUICE_ERR_SUCCESS) {
-    XELOGE("P2P: Client juice_set_remote_description failed");
-    session->ResetAgent();
-    agent.reset();
-    Shutdown();
-    return {};
-  }
-  juice_set_remote_gathering_done(agent.get());
 
   {
     std::unique_lock<std::mutex> lk(session->mutex);
@@ -765,7 +773,7 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
                                   sizeof(local_sdp_buf)) != JUICE_ERR_SUCCESS) {
     session->ResetAgent();
     agent.reset();
-    Shutdown();
+    ResetSession();
     return {};
   }
 
@@ -773,7 +781,7 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
   if (!systemlink::p2p::ParseSdp(local_sdp_buf, &local_desc)) {
     session->ResetAgent();
     agent.reset();
-    Shutdown();
+    ResetSession();
     return {};
   }
   local_desc.is_answer = true;
@@ -795,7 +803,7 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
   if (answer.empty()) {
     session->ResetAgent();
     agent.reset();
-    Shutdown();
+    ResetSession();
     return {};
   }
 
@@ -819,7 +827,7 @@ bool P2pManager::RemovePeer(uint32_t peer_virtual_ip) {
     if (!active_.load()) {
       return false;
     }
-    Shutdown();
+    ResetSession();
     return true;
   }
   std::shared_ptr<PeerSession> removed;
@@ -840,7 +848,7 @@ bool P2pManager::RemovePeer(uint32_t peer_virtual_ip) {
   return true;
 }
 
-void P2pManager::Shutdown() {
+void P2pManager::ResetSession() {
   active_.store(false);
   role_.store(P2pRole::None);
   local_virtual_ip_.store(0);
@@ -858,6 +866,10 @@ void P2pManager::Shutdown() {
   to_destroy.clear();
   StopReaperThread();
   CloseInjectorSocket();
+}
+
+void P2pManager::Shutdown() {
+  ResetSession();
 
   std::lock_guard<std::mutex> slock(sockets_mutex_);
   registered_host_ports_.clear();
@@ -942,6 +954,12 @@ bool P2pManager::SendPacket(uint32_t dst_ipv4, uint16_t src_guest_port,
       if (!is_broadcast && p->virtual_ip != dst_ipv4) {
         continue;
       }
+      {
+        std::lock_guard<std::mutex> sl(p->mutex);
+        if (p->state != P2pPeerState::Connected) {
+          continue;
+        }
+      }
       if (juice_send(agent.get(), reinterpret_cast<const char*>(pkt.data()),
                      pkt.size()) == JUICE_ERR_SUCCESS) {
         p->bytes_sent.fetch_add(pkt.size(), std::memory_order_relaxed);
@@ -957,6 +975,12 @@ bool P2pManager::SendPacket(uint32_t dst_ipv4, uint16_t src_guest_port,
       host_session ? host_session->GetAgent() : nullptr;
   if (!host_session || !host_agent) {
     return false;
+  }
+  {
+    std::lock_guard<std::mutex> sl(host_session->mutex);
+    if (host_session->state != P2pPeerState::Connected) {
+      return false;
+    }
   }
   std::vector<uint8_t> pkt;
   if (!is_broadcast && !is_qos &&

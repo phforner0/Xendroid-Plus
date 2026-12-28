@@ -108,6 +108,8 @@ class NatTraversalService {
   bool has_stun_ = false;
   UpnpManager upnp_;
   bool has_upnp_mapping_ = false;
+  std::mutex upnp_discover_mutex_;
+  int64_t last_upnp_no_igd_ms_ = 0;
   mutable std::mutex async_mutex_;
   std::condition_variable async_cv_;
   size_t active_async_ops_ = 0;

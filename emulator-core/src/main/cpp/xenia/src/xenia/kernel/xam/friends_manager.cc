@@ -231,8 +231,8 @@ std::set<uint64_t> FriendsManager::GetFriendsXUIDs(const uint64_t xuid) const {
 
   std::set<uint64_t> xuids;
 
+  std::lock_guard<std::mutex> lock(user->friends_mutex_);
   for (const auto& peer : user->friends_) {
-    std::lock_guard<std::mutex> lock(user->friends_mutex_);
     xuids.insert(peer.xuid);
   }
 

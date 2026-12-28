@@ -154,31 +154,69 @@ class P2pWorkerCoordinator(
         val answersApplied: Int,
     )
 
+    @Volatile
     var sinceSeq: Long = 0L
         private set
+    @Volatile
     var peers: List<P2pSignalingClient.PeerSummary> = emptyList()
         private set
 
+    private val stateLock = Any()
+    private val resetGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private val offeredPeerIds = HashSet<String>()
     private val acceptedOfferKeys = HashSet<String>()
     private val appliedAnswerKeys = HashSet<String>()
 
+    /**
+     * Thread-safely resets local dedup/cursor state (e.g. after Reset P2P) so signals are
+     * re-exchanged. Any in-flight [stepOnce] from an earlier generation discards its stale update.
+     */
+    fun resetTracking() {
+        synchronized(stateLock) {
+            resetGeneration.incrementAndGet()
+            sinceSeq = 0L
+            offeredPeerIds.clear()
+            acceptedOfferKeys.clear()
+            appliedAnswerKeys.clear()
+        }
+    }
+
     suspend fun stepOnce(): Result<StepSummary> {
-        val pollRes = client.poll(baseUrl, room, token, sinceSeq)
+        val (gen, startSeq) = synchronized(stateLock) {
+            resetGeneration.get() to sinceSeq
+        }
+        val pollRes = client.poll(baseUrl, room, token, startSeq)
         val poll = pollRes.getOrElse { return Result.failure(it) }
-        sinceSeq = poll.seq
         peers = poll.peers
+
+        if (resetGeneration.get() != gen) {
+            return Result.success(
+                StepSummary(
+                    seq = sinceSeq,
+                    peers = peers,
+                    offersSent = 0,
+                    answersSent = 0,
+                    answersApplied = 0,
+                )
+            )
+        }
 
         var offersSent = 0
         var answersSent = 0
         var answersApplied = 0
+        var allSignalsHandled = true
+        var maxHandledSeq = startSeq
 
         if (isHost) {
             for (peer in poll.peers) {
-                if (peer.peerId.isBlank() || peer.peerId == myPeerId || peer.peerId in offeredPeerIds) {
-                    continue
+                if (resetGeneration.get() != gen) break
+                if (peer.peerId.isBlank() || peer.peerId == myPeerId) continue
+                val alreadyOffered = synchronized(stateLock) {
+                    resetGeneration.get() != gen || peer.peerId in offeredPeerIds
                 }
+                if (alreadyOffered) continue
                 val offer = createOffer()?.trim().orEmpty()
+                if (resetGeneration.get() != gen) break
                 if (offer.startsWith(SystemLink.P2P_OFFER_PREFIX) && SystemLink.isValidP2pToken(offer)) {
                     val sent = client.sendSignal(
                         baseUrl = baseUrl,
@@ -189,31 +227,75 @@ class P2pWorkerCoordinator(
                         sdp = offer,
                     )
                     if (sent.isSuccess) {
-                        offeredPeerIds += peer.peerId
-                        offersSent++
+                        val recorded = synchronized(stateLock) {
+                            if (resetGeneration.get() == gen) {
+                                offeredPeerIds += peer.peerId
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (recorded) offersSent++
                     }
                 }
             }
             for (sig in poll.signals) {
-                if (!sig.kind.equals("answer", ignoreCase = true)) continue
+                if (resetGeneration.get() != gen) break
+                if (!sig.kind.equals("answer", ignoreCase = true)) {
+                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
+                    continue
+                }
                 val key = "${sig.seq}:${sig.from}"
-                if (key in appliedAnswerKeys) continue
+                val alreadyApplied = synchronized(stateLock) {
+                    resetGeneration.get() == gen && key in appliedAnswerKeys
+                }
+                if (alreadyApplied) {
+                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
+                    continue
+                }
                 val sdp = sig.sdp.trim()
                 if (sdp.startsWith(SystemLink.P2P_ANSWER_PREFIX) && SystemLink.isValidP2pToken(sdp)) {
                     if (applyAnswer(sdp)) {
-                        appliedAnswerKeys += key
+                        val recorded = synchronized(stateLock) {
+                            if (resetGeneration.get() == gen) {
+                                appliedAnswerKeys += key
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        if (!recorded) break
                         answersApplied++
+                        maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
+                    } else {
+                        // Do not advance sinceSeq past an answer that failed to apply
+                        // (e.g. during boot race); retry on the next poll.
+                        allSignalsHandled = false
+                        break
                     }
+                } else {
+                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
                 }
             }
         } else {
             for (sig in poll.signals) {
-                if (!sig.kind.equals("offer", ignoreCase = true)) continue
+                if (resetGeneration.get() != gen) break
+                if (!sig.kind.equals("offer", ignoreCase = true)) {
+                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
+                    continue
+                }
                 val key = "${sig.seq}:${sig.from}"
-                if (key in acceptedOfferKeys) continue
+                val alreadyAccepted = synchronized(stateLock) {
+                    resetGeneration.get() == gen && key in acceptedOfferKeys
+                }
+                if (alreadyAccepted) {
+                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
+                    continue
+                }
                 val sdp = sig.sdp.trim()
                 if (sdp.startsWith(SystemLink.P2P_OFFER_PREFIX) && SystemLink.isValidP2pToken(sdp)) {
                     val answer = acceptOffer(sdp)?.trim().orEmpty()
+                    if (resetGeneration.get() != gen) break
                     if (answer.startsWith(SystemLink.P2P_ANSWER_PREFIX) && SystemLink.isValidP2pToken(answer)) {
                         val sent = client.sendSignal(
                             baseUrl = baseUrl,
@@ -224,17 +306,43 @@ class P2pWorkerCoordinator(
                             sdp = answer,
                         )
                         if (sent.isSuccess) {
-                            acceptedOfferKeys += key
+                            val recorded = synchronized(stateLock) {
+                                if (resetGeneration.get() == gen) {
+                                    acceptedOfferKeys += key
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            if (!recorded) break
                             answersSent++
+                            maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
+                        } else {
+                            // Keep sinceSeq behind this offer so answer delivery retries next tick.
+                            allSignalsHandled = false
+                            break
                         }
+                    } else {
+                        allSignalsHandled = false
+                        break
                     }
+                } else {
+                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
                 }
             }
         }
 
+        // Only advance sinceSeq if no concurrent resetTracking() invalidated this generation.
+        val finalSeq = synchronized(stateLock) {
+            if (resetGeneration.get() == gen) {
+                sinceSeq = if (allSignalsHandled) maxOf(sinceSeq, poll.seq) else maxHandledSeq
+            }
+            sinceSeq
+        }
+
         return Result.success(
             StepSummary(
-                seq = sinceSeq,
+                seq = finalSeq,
                 peers = peers,
                 offersSent = offersSent,
                 answersSent = answersSent,

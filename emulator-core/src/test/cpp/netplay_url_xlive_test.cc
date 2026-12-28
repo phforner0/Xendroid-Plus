@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -24,7 +25,9 @@ std::string ReadFile(const std::string& path) {
   assert(in.good());
   std::ostringstream ss;
   ss << in.rdbuf();
-  return ss.str();
+  std::string content = ss.str();
+  content.erase(std::remove(content.begin(), content.end(), '\r'), content.end());
+  return content;
 }
 
 std::vector<std::string> ParseCsvLikeFriendsUtil(std::string_view csv,

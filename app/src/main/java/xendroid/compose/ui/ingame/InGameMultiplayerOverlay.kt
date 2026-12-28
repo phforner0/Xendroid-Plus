@@ -72,6 +72,7 @@ fun InGameMultiplayerOverlay(
     busy: Boolean,
     feedbackMessage: String?,
     feedbackIsError: Boolean,
+    runningTitleId: String? = null,
     onCreateOffer: () -> Unit,
     onApplyToken: (String) -> Unit,
     onRemovePeer: (String) -> Unit,
@@ -246,7 +247,13 @@ fun InGameMultiplayerOverlay(
                                 clipboardCopied = true
                             },
                         )
-                        val joinInvite = SystemLink.parseJoinInput(activeToken)
+                        val parsedInvite = SystemLink.parseJoinInput(activeToken)
+                        val normTid = SystemLink.normalizeTitleId(runningTitleId)
+                        val joinInvite = when (parsedInvite) {
+                            is SystemLink.JoinInvite.P2pOffer -> parsedInvite.copy(titleId = parsedInvite.titleId ?: normTid)
+                            is SystemLink.JoinInvite.P2pAnswer -> parsedInvite.copy(titleId = parsedInvite.titleId ?: normTid)
+                            else -> parsedInvite
+                        }
                         if (joinInvite != null) {
                             val deepLink = SystemLink.buildJoinUri(joinInvite)
                             XdButton(

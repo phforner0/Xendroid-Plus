@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import worker, {
   MAX_BODY_BYTES,
   MAX_PEERS_PER_ROOM,
+  PEER_RATE_LIMIT_MAX_REQUESTS,
   RATE_LIMIT_MAX_REQUESTS,
   ROOM_CODE_REGEX,
   ROOM_TTL_SEC,
@@ -69,6 +70,18 @@ function createMockSqlStorage() {
         peers.length = 0;
         return [];
       }
+      if (q.startsWith("DELETE FROM signals WHERE from_peer = ? OR to_peer = ? OR to_peer = ?")) {
+        for (let i = signals.length - 1; i >= 0; i--) {
+          if (
+            signals[i].from_peer === params[0] ||
+            signals[i].to_peer === params[1] ||
+            signals[i].to_peer === params[2]
+          ) {
+            signals.splice(i, 1);
+          }
+        }
+        return [];
+      }
       if (q.startsWith("DELETE FROM signals WHERE from_peer = ? OR to_peer = ?")) {
         for (let i = signals.length - 1; i >= 0; i--) {
           if (signals[i].from_peer === params[0] || signals[i].to_peer === params[1]) {
@@ -80,6 +93,11 @@ function createMockSqlStorage() {
       if (q.startsWith("DELETE FROM signals")) {
         signals.length = 0;
         return [];
+      }
+      if (q.startsWith("SELECT peer_id, virtual_ip FROM peers WHERE last_seen <= ?")) {
+        return peers
+          .filter((p) => p.last_seen <= params[0])
+          .map((p) => ({ peer_id: p.peer_id, virtual_ip: p.virtual_ip }));
       }
       if (q.startsWith("SELECT COUNT(*) AS cnt FROM peers")) {
         return [{ cnt: peers.length }];
@@ -135,6 +153,8 @@ function createMockSqlStorage() {
       }
       if (q.startsWith("SELECT seq, from_peer, to_peer, kind, sdp, created_at FROM signals")) {
         const [since, pId, vip, fromExclude] = params;
+        const limitMatch = /LIMIT\s+(\d+)/i.exec(q);
+        const limit = limitMatch ? Number(limitMatch[1]) : 64;
         return signals
           .filter(
             (s) =>
@@ -142,16 +162,17 @@ function createMockSqlStorage() {
               (s.to_peer === pId || s.to_peer === vip || s.to_peer === "*") &&
               s.from_peer !== fromExclude
           )
-          .slice(0, 64);
+          .slice(0, limit);
       }
       throw new Error(`Unhandled SQL in mock: ${q}`);
     },
   };
 }
 
-function createMockEnv() {
+function createMockEnv(extraEnv = {}) {
   const rooms = new Map();
   return {
+    ...extraEnv,
     _rooms: rooms,
     ROOMS: {
       idFromName(name) {
@@ -167,12 +188,15 @@ function createMockEnv() {
               async setAlarm(ts) {
                 alarmAt = ts;
               },
+              async deleteAlarm() {
+                alarmAt = null;
+              },
               getAlarm() {
                 return alarmAt;
               },
             },
           };
-          const instance = new RoomDurableObject(ctx, {});
+          const instance = new RoomDurableObject(ctx, extraEnv);
           entry = { instance, ctx };
           rooms.set(id, entry);
         }
@@ -357,4 +381,161 @@ test("guardrails: room code validation, 4KB body limit, max 16 peers, alarm TTL,
     limitedStatus = r.status;
   }
   assert.equal(limitedStatus, 429);
+});
+
+test("host leave closes room and client leave purges virtual_ip signals", async () => {
+  resetRateLimiter();
+  const env = createMockEnv();
+
+  const createRes = await worker.fetch(req("/v1/rooms", "POST", { titleId: "4D5308AB" }), env);
+  const host = await createRes.json();
+
+  const join1 = await (await worker.fetch(req(`/v1/rooms/${host.room}/join`, "POST", {}), env)).json();
+  assert.equal(join1.virtualIp, "10.251.0.2");
+
+  // Send a signal addressed to join1's virtual_ip, then join1 leaves without polling.
+  const sig = await worker.fetch(
+    req(
+      `/v1/rooms/${host.room}/signal`,
+      "POST",
+      { to: join1.virtualIp, kind: "offer", sdp: "XDP2O:STALE" },
+      { authorization: `Bearer ${host.token}` }
+    ),
+    env
+  );
+  assert.equal(sig.status, 204);
+
+  const leave1 = await worker.fetch(
+    req(`/v1/rooms/${host.room}/leave`, "DELETE", undefined, { authorization: `Bearer ${join1.token}` }),
+    env
+  );
+  assert.equal(leave1.status, 204);
+
+  // A new peer joins and polls; it must never receive stale signals addressed to the old virtual_ip.
+  const join2 = await (await worker.fetch(req(`/v1/rooms/${host.room}/join`, "POST", {}), env)).json();
+  const poll2 = await (
+    await worker.fetch(
+      req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${join2.token}` }),
+      env
+    )
+  ).json();
+  assert.equal(poll2.signals.length, 0);
+
+  // When host leaves, the room is wiped immediately so remaining clients get 404.
+  const hostLeave = await worker.fetch(
+    req(`/v1/rooms/${host.room}/leave`, "DELETE", undefined, { authorization: `Bearer ${host.token}` }),
+    env
+  );
+  assert.equal(hostLeave.status, 204);
+
+  const pollAfterHostLeft = await worker.fetch(
+    req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${join2.token}` }),
+    env
+  );
+  assert.equal(pollAfterHostLeft.status, 404);
+});
+
+test("stale peers are evicted via last_seen and >64 signals paginate without skipping", async () => {
+  resetRateLimiter();
+  const env = createMockEnv({ PEER_STALE_MS: 50 });
+
+  const host = await (await worker.fetch(req("/v1/rooms", "POST", {}), env)).json();
+  const client = await (await worker.fetch(req(`/v1/rooms/${host.room}/join`, "POST", {}), env)).json();
+
+  // Wait past PEER_STALE_MS while only host polls -> stale client is evicted.
+  await new Promise((r) => setTimeout(r, 70));
+  const pollHost = await (
+    await worker.fetch(
+      req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${host.token}` }),
+      env
+    )
+  ).json();
+  assert.equal(pollHost.peers.length, 0);
+
+  // New room with default TTL: send 70 signals (>64 page size) and verify pagination delivers all 70.
+  resetRateLimiter();
+  const env2 = createMockEnv();
+  const h2 = await (await worker.fetch(req("/v1/rooms", "POST", {}), env2)).json();
+  const c2 = await (await worker.fetch(req(`/v1/rooms/${h2.room}/join`, "POST", {}), env2)).json();
+  for (let i = 1; i <= 70; i++) {
+    // Rotate per-peer limiter between bursts by resetting limiter in test.
+    if (i === 50) resetRateLimiter();
+    const s = await worker.fetch(
+      req(
+        `/v1/rooms/${h2.room}/signal`,
+        "POST",
+        { to: c2.peerId, kind: "candidate", sdp: `XDP2O:C${i}` },
+        { authorization: `Bearer ${h2.token}` }
+      ),
+      env2
+    );
+    assert.equal(s.status, 204);
+  }
+  resetRateLimiter();
+  const page1 = await (
+    await worker.fetch(
+      req(`/v1/rooms/${h2.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${c2.token}` }),
+      env2
+    )
+  ).json();
+  assert.equal(page1.signals.length, 64);
+  assert.equal(page1.seq, 64);
+
+  const page2 = await (
+    await worker.fetch(
+      req(`/v1/rooms/${h2.room}/poll?since=${page1.seq}`, "GET", undefined, { authorization: `Bearer ${c2.token}` }),
+      env2
+    )
+  ).json();
+  assert.equal(page2.signals.length, 6);
+  assert.equal(page2.seq, 70);
+  assert.equal(page2.signals[5].sdp, "XDP2O:C70");
+});
+
+test("CGNAT multiple peers on same IP do not trip rate limit while single peer is capped, and ~4KB create succeeds", async () => {
+  resetRateLimiter();
+  const env = createMockEnv();
+
+  // Near-4KB payload with extra fields must not fail 413 inside /init after room injection.
+  const padLen = MAX_BODY_BYTES - 40;
+  const nearLimitBody = JSON.stringify({ mac: "02:22:48:AA:BB:CC", pad: "a".repeat(padLen) });
+  assert.ok(Buffer.byteLength(nearLimitBody) <= MAX_BODY_BYTES);
+  const bigCreate = await worker.fetch(req("/v1/rooms", "POST", nearLimitBody), env);
+  assert.equal(bigCreate.status, 201);
+
+  resetRateLimiter();
+  const host = await (await worker.fetch(req("/v1/rooms", "POST", {}), env)).json();
+  const c1 = await (await worker.fetch(req(`/v1/rooms/${host.room}/join`, "POST", {}), env)).json();
+  const c2 = await (await worker.fetch(req(`/v1/rooms/${host.room}/join`, "POST", {}), env)).json();
+
+  // 3 peers on the same IP doing 35 polls each (105 total > old 60 limit) all succeed.
+  for (let i = 0; i < 35; i++) {
+    for (const tok of [host.token, c1.token, c2.token]) {
+      const r = await worker.fetch(
+        req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${tok}` }),
+        env
+      );
+      assert.equal(r.status, 200);
+    }
+  }
+
+  // A single peer exceeding PEER_RATE_LIMIT_MAX_REQUESTS gets 429 without blocking another peer on the same IP.
+  for (let i = 35; i < PEER_RATE_LIMIT_MAX_REQUESTS; i++) {
+    const r = await worker.fetch(
+      req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${host.token}` }),
+      env
+    );
+    assert.equal(r.status, 200);
+  }
+  const hostCapped = await worker.fetch(
+    req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${host.token}` }),
+    env
+  );
+  assert.equal(hostCapped.status, 429);
+
+  const c1StillOk = await worker.fetch(
+    req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${c1.token}` }),
+    env
+  );
+  assert.equal(c1StillOk.status, 200);
 });

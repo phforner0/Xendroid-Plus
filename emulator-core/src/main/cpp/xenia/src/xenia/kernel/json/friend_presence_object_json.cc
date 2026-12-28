@@ -29,7 +29,11 @@ FriendPresenceObjectJSON::FriendPresenceObjectJSON()
 FriendPresenceObjectJSON::~FriendPresenceObjectJSON() = default;
 
 bool FriendPresenceObjectJSON::Deserialize(const rapidjson::Value& obj) {
-  if (obj.HasMember("xuid")) {
+  if (!obj.IsObject()) {
+    return false;
+  }
+
+  if (obj.HasMember("xuid") && obj["xuid"].IsString()) {
     const auto xuid_str = std::string(obj["xuid"].GetString());
 
     if (!xuid_str.empty()) {
@@ -37,15 +41,15 @@ bool FriendPresenceObjectJSON::Deserialize(const rapidjson::Value& obj) {
     }
   }
 
-  if (obj.HasMember("gamertag")) {
+  if (obj.HasMember("gamertag") && obj["gamertag"].IsString()) {
     Gamertag(obj["gamertag"].GetString());
   }
 
-  if (obj.HasMember("state")) {
+  if (obj.HasMember("state") && obj["state"].IsUint()) {
     State(obj["state"].GetUint());
   }
 
-  if (obj.HasMember("sessionId")) {
+  if (obj.HasMember("sessionId") && obj["sessionId"].IsString()) {
     const auto sessionId_str = std::string(obj["sessionId"].GetString());
 
     if (!sessionId_str.empty()) {
@@ -53,11 +57,11 @@ bool FriendPresenceObjectJSON::Deserialize(const rapidjson::Value& obj) {
     }
   }
 
-  if (obj.HasMember("titleId")) {
+  if (obj.HasMember("titleId") && obj["titleId"].IsString()) {
     TitleID(obj["titleId"].GetString());
   }
 
-  if (obj.HasMember("stateChangeTime")) {
+  if (obj.HasMember("stateChangeTime") && obj["stateChangeTime"].IsUint64()) {
     StateChangeTime(obj["stateChangeTime"].GetUint64());
   }
 
@@ -65,7 +69,7 @@ bool FriendPresenceObjectJSON::Deserialize(const rapidjson::Value& obj) {
     // RichStatePresenceSize(obj["richPresenceStateSize"].GetUint());
   }
 
-  if (obj.HasMember("richPresence")) {
+  if (obj.HasMember("richPresence") && obj["richPresence"].IsString()) {
     RichPresence(xe::to_utf16(obj["richPresence"].GetString()));
   }
 
@@ -93,10 +97,7 @@ X_ONLINE_PRESENCE FriendPresenceObjectJSON::ToOnlineRichPresence() const {
   // The text is the other player's, and may be longer than the field.
   const std::u16string presence_string =
       RichPresence().substr(0, X_MAX_RICHPRESENCE_SIZE - 1);
-  presence.cchRichPresence = std::min<uint32_t>(
-      RichStatePresenceSize(),
-      static_cast<uint32_t>(
-          xe::string_util::size_in_bytes(presence_string, false)));
+  presence.cchRichPresence = static_cast<uint32_t>(presence_string.size());
 
   char16_t* rich_presence_ptr =
       reinterpret_cast<char16_t*>(presence.wszRichPresence);
@@ -122,14 +123,13 @@ X_ONLINE_FRIEND FriendPresenceObjectJSON::GetFriendPresence() const {
   }
 
   peer.ftUserTime = static_cast<X_FILETIME>(StateChangeTime());
-  peer.cchRichPresence = RichStatePresenceMaxTruncatedSize();
-
   const std::u16string presence_string = RichPresenceMaxTruncated();
+  peer.cchRichPresence = static_cast<uint32_t>(presence_string.size());
 
   char16_t* rich_presence_ptr =
       reinterpret_cast<char16_t*>(peer.wszRichPresence);
   xe::string_util::copy_and_swap_truncating(rich_presence_ptr, presence_string,
-                                            peer.cchRichPresence);
+                                            X_MAX_RICHPRESENCE_SIZE);
 
   return peer;
 }
@@ -144,10 +144,13 @@ bool FriendsPresenceObjectJSON::Deserialize(const rapidjson::Value& obj) {
   }
 
   for (const auto& presenceObj : obj.GetArray()) {
-    FriendPresenceObjectJSON* presence = new FriendPresenceObjectJSON();
-    presence->Deserialize(presenceObj.GetObj());
-
-    players_presence_.push_back(*presence);
+    if (!presenceObj.IsObject()) {
+      continue;
+    }
+    FriendPresenceObjectJSON presence;
+    if (presence.Deserialize(presenceObj)) {
+      players_presence_.push_back(std::move(presence));
+    }
   }
 
   return true;

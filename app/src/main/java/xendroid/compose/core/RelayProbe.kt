@@ -46,22 +46,31 @@ object RelayProbe {
     suspend fun probe(host: String, port: Int, timeoutMs: Int = 1500): ProbeResult =
         withContext(Dispatchers.IO) {
             runCatching {
-                val addr = InetAddress.getByName(host)
+                val allAddrs = InetAddress.getAllByName(host)
+                val addr = allAddrs.firstOrNull { it is java.net.Inet4Address }
+                    ?: allAddrs.firstOrNull()
+                    ?: InetAddress.getByName(host)
                 val token = ByteArray(8).also { SecureRandom().nextBytes(it) }
                 val ping = buildPingPacket(token)
                 val rx = ByteArray(64)
+                val clampedTimeout = timeoutMs.coerceIn(100, 10_000)
                 DatagramSocket().use { sock ->
-                    sock.soTimeout = timeoutMs.coerceIn(100, 10_000)
                     val startNs = System.nanoTime()
+                    val deadlineNs = startNs + clampedTimeout * 1_000_000L
                     sock.send(DatagramPacket(ping, ping.size, addr, port))
-                    val reply = DatagramPacket(rx, rx.size)
-                    sock.receive(reply)
-                    val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
-                    if (parsePongPacket(reply.data, reply.length, token)) {
-                        ProbeResult.Ok(elapsedMs)
-                    } else {
-                        ProbeResult.Error("Invalid relay response")
+                    while (true) {
+                        val remainingMs = ((deadlineNs - System.nanoTime()) / 1_000_000L).toInt()
+                        if (remainingMs <= 0) throw SocketTimeoutException("Timed out")
+                        sock.soTimeout = remainingMs
+                        val reply = DatagramPacket(rx, rx.size)
+                        sock.receive(reply)
+                        if (parsePongPacket(reply.data, reply.length, token)) {
+                            val elapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                            return@use ProbeResult.Ok(elapsedMs)
+                        }
                     }
+                    @Suppress("UNREACHABLE_CODE")
+                    ProbeResult.Error("Invalid relay response")
                 }
             }.getOrElse { err ->
                 when (err) {

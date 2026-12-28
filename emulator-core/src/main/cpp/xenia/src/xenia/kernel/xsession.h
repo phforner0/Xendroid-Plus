@@ -191,6 +191,14 @@ class XSession : public XObject {
     return members_size;
   }
 
+  void SyncSystemLinkSessionInfo(const XSESSION_INFO& info,
+                                 const uint64_t* nonce_opt) {
+    local_details_.sessionInfo = info;
+    if (nonce_opt) {
+      local_details_.Nonce = *nonce_opt;
+    }
+  }
+
   const bool IsCreated() const {
     return (state_ & STATE_FLAGS_CREATED) == STATE_FLAGS_CREATED;
   }

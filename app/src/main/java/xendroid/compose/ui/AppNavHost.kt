@@ -542,6 +542,7 @@ fun AppNavHost(
                     launchScope.launch {
                         runCatching {
                             EmuProcessLink.killStaleEmu(context)
+                            xendroid.compose.core.GameRelaunch.awaitEmuGone(context)
                             context.startActivity(lib.buildLaunchIntent(game, autoHostP2p = autoHostP2p))
                         }
                     }
@@ -559,6 +560,7 @@ fun AppNavHost(
                         runCatching {
                             val args = lib.launchArgs(xendroid.compose.core.LaunchOptions(noPatches = true))
                             EmuProcessLink.killStaleEmu(context)
+                            xendroid.compose.core.GameRelaunch.awaitEmuGone(context)
                             context.startActivity(lib.buildLaunchIntent(game, launchArgs = args))
                         }
                     }
@@ -723,12 +725,13 @@ private fun applyJoinInviteForDirectPlay(context: android.content.Context, join:
     when (join) {
         is SystemLink.JoinInvite.P2pOffer -> StagedP2pInviteStore.stage(context, join.invite)
         is SystemLink.JoinInvite.P2pAnswer -> StagedP2pInviteStore.stage(context, join.invite)
-        else -> Unit
+        else -> StagedP2pInviteStore.stage(context, null)
     }
     runCatching {
         xendroid.compose.settings.ConfigStore(context.applicationContext).editLiveConfig { handle ->
             handle.putBool("Kernel", "network_enabled", true)
             handle.putBool(SystemLink.SECTION, SystemLink.ENABLED, true)
+            handle.putInt("Live", "network_mode", 1)
             when (join) {
                 is SystemLink.JoinInvite.P2pOffer,
                 is SystemLink.JoinInvite.P2pAnswer -> {

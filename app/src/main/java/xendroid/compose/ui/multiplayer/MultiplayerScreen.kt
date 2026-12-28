@@ -162,11 +162,7 @@ fun MultiplayerScreen(
     }
 
     fun enableSystemLinkConfig(mode: String? = null, flush: Boolean = true) {
-        setBool("Kernel|network_enabled", true)
-        setBool("Network|systemlink", true)
-        if (rawOf("Live|network_mode") == "0") setList("Live|network_mode", "1")
-        if (mode != null) setList("Network|systemlink_mode", mode)
-        if (flush) settingsVm.flush()
+        enableSystemLink(settingsVm, mode, flush)
     }
 
     var section by rememberSaveable { mutableStateOf(MultiplayerTabs.resolve(initialTab).id) }
@@ -344,10 +340,25 @@ fun MultiplayerScreen(
             }
         }
     }
-    LaunchedEffect(workerRoomActive, workerPeerToken, signalingUrl, linkTab, owner) {
+    // Restore any staged Worker room across screen navigation so the status & "Leave" button stay visible.
+    LaunchedEffect(linkTab) {
+        if (!linkTab) return@LaunchedEffect
+        val staged = withContext(Dispatchers.IO) { StagedP2pWorkerStore.load(context) }
+        if (staged != null && workerRoomActive == null) {
+            workerRoomActive = staged.room
+            workerPeerToken = staged.token
+            workerSinceSeq = 0L
+            workerStatus = NoteTone.INFO to context.getString(
+                R.string.mp_p2p_worker_room_ready,
+                staged.room,
+                staged.virtualIp,
+            )
+        }
+    }
+    LaunchedEffect(workerRoomActive, workerPeerToken, linkTab, owner) {
         val room = workerRoomActive ?: return@LaunchedEffect
         val token = workerPeerToken ?: return@LaunchedEffect
-        if (!linkTab || signalingUrl.isBlank()) return@LaunchedEffect
+        if (!linkTab) return@LaunchedEffect
         owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             while (isActive) {
                 val (runningInEmu, staged) = withContext(Dispatchers.IO) {
@@ -360,15 +371,22 @@ fun MultiplayerScreen(
                     workerStatus = null
                     break
                 }
-                if (!runningInEmu) {
-                    signalingClient.poll(signalingUrl, room, token, workerSinceSeq).onSuccess { poll ->
+                if (!runningInEmu && staged.baseUrl.isNotBlank()) {
+                    // Poll peers/status only; do NOT stage incoming offers into StagedP2pInviteStore,
+                    // as :emu's P2pWorkerCoordinator consumes signals directly and double-staging
+                    // triggers duplicate AcceptHostOffer calls on cold boot.
+                    signalingClient.poll(staged.baseUrl, room, token, workerSinceSeq).onSuccess { poll ->
                         workerSinceSeq = poll.seq
                         workerPeers = poll.peers
-                        for (sig in poll.signals) {
-                            if (SystemLink.isValidP2pToken(sig.sdp)) {
-                                tokenInput = sig.sdp
-                                StagedP2pInviteStore.stage(context, sig.sdp)
-                            }
+                    }.onFailure { err ->
+                        val msg = err.message.orEmpty()
+                        if (msg.startsWith("HTTP 404:") || msg.startsWith("HTTP 401:")) {
+                            withContext(Dispatchers.IO) { StagedP2pWorkerStore.clear(context) }
+                            workerRoomActive = null
+                            workerPeerToken = null
+                            workerPeers = emptyList()
+                            workerStatus = NoteTone.WARN to context.getString(R.string.mp_p2p_worker_closed, room)
+                            return@repeatOnLifecycle
                         }
                     }
                 }
@@ -418,6 +436,7 @@ fun MultiplayerScreen(
                 workerBusy = false
                 val made = session
                 if (entry == RoomEntry.STAGED && made != null) {
+                    StagedP2pInviteStore.stage(context, null)
                     workerRoomActive = made.room
                     workerPeerToken = made.token
                     workerSinceSeq = 0L
@@ -481,6 +500,7 @@ fun MultiplayerScreen(
                 workerBusy = false
                 val entered = session
                 if (entry == RoomEntry.STAGED && entered != null) {
+                    StagedP2pInviteStore.stage(context, null)
                     workerRoomActive = normRoom
                     workerPeerToken = entered.token
                     workerSinceSeq = 0L
@@ -515,6 +535,8 @@ fun MultiplayerScreen(
                 signalingUrl.takeIf { it.isNotBlank() }
                     ?.let { StagedP2pWorkerStore.WorkerSession(it, room, "", token, "", isHost = false) }
             }?.let(StagedP2pWorkerStore::leave)
+        } else if (staged != null) {
+            StagedP2pWorkerStore.leave(staged)
         }
     }
 
@@ -524,6 +546,7 @@ fun MultiplayerScreen(
             forwardSignalToRunningEmu(context, invite)
             toast.show(context.getString(R.string.mp_deeplink_forwarded))
         } else {
+            leaveWorkerRoom()
             StagedP2pInviteStore.stage(context, invite)
             toast.show(context.getString(R.string.mp_p2p_connected_ok))
         }
@@ -546,6 +569,13 @@ fun MultiplayerScreen(
                 }
             }
             is SystemLink.JoinInvite.RelayRoom -> {
+                StagedP2pInviteStore.stage(context, null)
+                StagedP2pWorkerStore.load(context)?.let(StagedP2pWorkerStore::leave)
+                StagedP2pWorkerStore.clear(context)
+                workerRoomActive = null
+                workerPeerToken = null
+                workerPeers = emptyList()
+                workerStatus = null
                 setText("Network|systemlink_relay", parsed.relay)
                 setText("Network|systemlink_room", parsed.room)
                 enableSystemLinkConfig("relay")
@@ -576,6 +606,8 @@ fun MultiplayerScreen(
         if (isEmuProcessRunning(context)) {
             forwardCreateOfferToRunningEmu(context)
         } else if (selectedP2pGame != null) {
+            leaveWorkerRoom()
+            StagedP2pInviteStore.stage(context, null)
             onPlayGame(selectedP2pGame, true)
         }
     }
@@ -607,7 +639,6 @@ fun MultiplayerScreen(
                 previewGenerating = false
                 if (!offer.isNullOrBlank()) {
                     previewOffer = offer
-                    copyToClipboard(context, "XenDroid P2P Preview", offer)
                 } else {
                     previewError = context.getString(R.string.mp_p2p_invalid_token)
                 }
@@ -615,10 +646,20 @@ fun MultiplayerScreen(
         }
     }
 
+    fun attachSelectedTitle(invite: SystemLink.JoinInvite): SystemLink.JoinInvite {
+        val tid = SystemLink.normalizeTitleId(selectedP2pGame?.titleId ?: filterTitleId) ?: return invite
+        return when (invite) {
+            is SystemLink.JoinInvite.P2pOffer -> if (invite.titleId != null) invite else invite.copy(titleId = tid)
+            is SystemLink.JoinInvite.P2pAnswer -> if (invite.titleId != null) invite else invite.copy(titleId = tid)
+            is SystemLink.JoinInvite.WorkerRoom -> if (invite.titleId != null) invite else invite.copy(titleId = tid)
+            is SystemLink.JoinInvite.RelayRoom -> if (invite.titleId != null) invite else invite.copy(titleId = tid)
+        }
+    }
+
     fun copyDeepLink(rawToken: String) {
         val parsed = SystemLink.parseJoinInput(rawToken.ifBlank { tokenInput })
         val inviteObj = when {
-            parsed != null -> parsed
+            parsed != null -> attachSelectedTitle(parsed)
             !workerRoomActive.isNullOrBlank() -> SystemLink.JoinInvite.WorkerRoom(
                 room = workerRoomActive!!,
                 signalingUrl = signalingUrl.ifBlank { null },
@@ -641,7 +682,7 @@ fun MultiplayerScreen(
     }
 
     fun shareToken(rawToken: String) {
-        val parsed = SystemLink.parseJoinInput(rawToken)
+        val parsed = SystemLink.parseJoinInput(rawToken)?.let(::attachSelectedTitle)
         val body = if (parsed != null) {
             "$rawToken\n\n${SystemLink.buildJoinUri(parsed)}"
         } else {
@@ -663,6 +704,13 @@ fun MultiplayerScreen(
     fun launchJoined(game: Game, switchOnLive: Boolean, withoutPatches: Boolean) {
         joinGameId = null
         joinRisk = null
+        StagedP2pInviteStore.stage(context, null)
+        StagedP2pWorkerStore.load(context)?.let(StagedP2pWorkerStore::leave)
+        StagedP2pWorkerStore.clear(context)
+        workerRoomActive = null
+        workerPeerToken = null
+        workerPeers = emptyList()
+        workerStatus = null
         if (switchOnLive) enableXboxLive(settingsVm) else settingsVm.flush()
         if (withoutPatches && onPlayWithoutPatches != null) onPlayWithoutPatches(game) else onPlayGame(game, false)
     }
@@ -693,6 +741,13 @@ fun MultiplayerScreen(
     fun prepare(game: Game) {
         setBool("Kernel|network_enabled", true)
         setBool("Kernel|apply_title_update", true)
+        val slOn = boolOf("Network|systemlink")
+        val netMode = rawOf("Live|network_mode").trim().trim('"')
+        if (slOn) {
+            if (netMode != "1") setList("Live|network_mode", "1")
+        } else if (netMode != "2") {
+            setList("Live|network_mode", "2")
+        }
         settingsVm.flush()
         scope.launch {
             // Read again: the report on screen may still be the previous game's.
@@ -703,10 +758,8 @@ fun MultiplayerScreen(
 
     fun useServer() {
         setText("Live|api_address", SystemLink.DEFAULT_API_ADDRESS)
-        setList("Live|network_mode", "2")
-        setBool("Kernel|network_enabled", true)
+        enableXboxLive(settingsVm)
         liveTestStatus = null
-        settingsVm.flush()
     }
 
     fun saveApiServer(candidate: String) {
@@ -758,6 +811,12 @@ fun MultiplayerScreen(
         }
     }
 
+    val strictNat = natResult?.natType?.lowercase() in setOf("symmetric", "blocked")
+    val switchToSystemLink: () -> Unit = {
+        enableSystemLinkConfig("p2p")
+        section = MultiplayerTab.SYSTEM_LINK.id
+    }
+
     val sections = listOf(
         XdSection(MultiplayerTab.LIVE.id, stringResource(R.string.mp_tab_live), XdIcons.globe,
             badge = lobbies.sumOf { it.lobbyCount }.takeIf { it > 0 }?.toString(),
@@ -799,6 +858,8 @@ fun MultiplayerScreen(
                         skipPatches = true
                         joinGameId = game.stableId
                     },
+                    strictNat = strictNat,
+                    onSwitchToSystemLink = switchToSystemLink,
                 )
                 AdvancedCard(
                     title = stringResource(R.string.mp_server_advanced),
@@ -823,11 +884,11 @@ fun MultiplayerScreen(
                         onSaveApiServer = ::saveApiServer,
                         onRemoveApiServer = ::removeApiServer,
                         onTestConnection = ::testServer,
-                        onUpnpChange = { setBool("Live|upnp", it) },
-                        onXstorageChange = { setBool("Live|xstorage_backend", it) },
-                        onLogMaskChange = { setBool("Live|log_mask_ips", it) },
-                        onBindInterfaceChange = { setBool("Live|bind_interface", it) },
-                        onPortOffsetChange = { setInt("Network|systemlink_port_offset", it) },
+                        onUpnpChange = { setBool("Live|upnp", it); settingsVm.flush() },
+                        onXstorageChange = { setBool("Live|xstorage_backend", it); settingsVm.flush() },
+                        onLogMaskChange = { setBool("Live|log_mask_ips", it); settingsVm.flush() },
+                        onBindInterfaceChange = { setBool("Live|bind_interface", it); settingsVm.flush() },
+                        onPortOffsetChange = { setInt("Network|systemlink_port_offset", it); settingsVm.flush() },
                     )
                 }
             }
@@ -856,7 +917,8 @@ fun MultiplayerScreen(
                     onCopyDeepLink = ::copyDeepLink,
                     onShareToken = ::shareToken,
                     onLaunchGame = { g ->
-                        enableSystemLinkConfig("p2p")
+                        val cur = rawOf("Network|systemlink_mode").trim().trim('"').lowercase()
+                        enableSystemLinkConfig(if (cur == "relay" || cur == "lan") cur else "p2p")
                         onPlayGame(g, false)
                     },
                 )
@@ -897,9 +959,6 @@ fun MultiplayerScreen(
                         previewError = previewError,
                         onGenerateOffer = ::generateOffer,
                         onGeneratePreviewOffer = ::generatePreviewOffer,
-                        onCopyCode = ::copyCode,
-                        onCopyDeepLink = ::copyDeepLink,
-                        onShareToken = ::shareToken,
                     )
                 }
                 AdvancedCard(
@@ -915,9 +974,9 @@ fun MultiplayerScreen(
                         roomCode = room,
                         relay = rawOf("Network|systemlink_relay"),
                         workerBusy = workerBusy,
-                        onModeChange = { setList("Network|systemlink_mode", it) },
-                        onUpnpChange = { setBool("Network|systemlink_upnp", it) },
-                        onPortOffsetChange = { setInt("Network|systemlink_port_offset", it) },
+                        onModeChange = { setList("Network|systemlink_mode", it); settingsVm.flush() },
+                        onUpnpChange = { setBool("Network|systemlink_upnp", it); settingsVm.flush() },
+                        onPortOffsetChange = { setInt("Network|systemlink_port_offset", it); settingsVm.flush() },
                         onSignalingUrlChange = { setText("Network|systemlink_signaling_url", it.trim()) },
                         onRoomCodeChange = { setText("Network|systemlink_room", SystemLink.normalizeRoomCode(it)) },
                         onRelayChange = { setText("Network|systemlink_relay", it.trim()) },
@@ -940,6 +999,7 @@ fun MultiplayerScreen(
                     natResult = natResult,
                     natError = natError,
                     onRunNatProbe = ::runNatProbe,
+                    onSwitchToSystemLink = switchToSystemLink,
                 )
                 DesyncGuardCard(
                     inspectableGames = inspectableGames,

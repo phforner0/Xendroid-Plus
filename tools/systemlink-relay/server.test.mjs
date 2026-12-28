@@ -287,3 +287,119 @@ test('TTL expiry evicts inactive members and cleans up empty rooms', async () =>
     await server.stop();
   }
 });
+
+test('runtime socket error after startup is logged instead of crashing process', async () => {
+  const logs = [];
+  const server = createRelayServer({
+    host: '127.0.0.1',
+    port: 0,
+    log: (line) => logs.push(line),
+  });
+  await server.start();
+  try {
+    server.socket.emit('error', new Error('simulated ENOBUFS'));
+    assert.ok(logs.some((l) => l.includes('simulated ENOBUFS')));
+  } finally {
+    await server.stop();
+  }
+});
+
+test('cross-IP LEAVE spoofing and active MAC hijacking are rejected while idle roaming succeeds', async () => {
+  let fakeNow = 2_000_000;
+  const server = createRelayServer({
+    host: '127.0.0.1',
+    port: 0,
+    ttlMs: 30_000,
+    now: () => fakeNow,
+  });
+  await server.start();
+  try {
+    const macA = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x01];
+    // Legitimate join from IP 198.51.100.10.
+    server.socket.emit('message', encodeJoin('SEC01', macA, 3074), {
+      address: '198.51.100.10',
+      port: 40001,
+    });
+    assert.deepEqual(server.stats(), { rooms: 1, members: 1 });
+
+    // Spoofed LEAVE from another IP must be ignored.
+    server.socket.emit('message', encodeLeave('SEC01', macA), {
+      address: '203.0.113.99',
+      port: 55555,
+    });
+    assert.deepEqual(server.stats(), { rooms: 1, members: 1 });
+
+    // Active cross-IP JOIN with same MAC within 10s must not hijack (leaving from attacker IP still fails).
+    fakeNow += 2_000;
+    server.socket.emit('message', encodeJoin('SEC01', macA, 3074), {
+      address: '203.0.113.99',
+      port: 55556,
+    });
+    server.socket.emit('message', encodeLeave('SEC01', macA), {
+      address: '203.0.113.99',
+      port: 55556,
+    });
+    assert.deepEqual(server.stats(), { rooms: 1, members: 1 });
+
+    // After >10s idle (within TTL), legitimate roaming to a new IP succeeds and can leave cleanly.
+    fakeNow += 11_000;
+    server.socket.emit('message', encodeJoin('SEC01', macA, 3074), {
+      address: '203.0.113.50',
+      port: 41000,
+    });
+    server.socket.emit('message', encodeLeave('SEC01', macA), {
+      address: '203.0.113.50',
+      port: 41000,
+    });
+    assert.deepEqual(server.stats(), { rooms: 0, members: 0 });
+  } finally {
+    await server.stop();
+  }
+});
+
+test('ephemeral endpoints are capped and stale entries swept without leaking room state', async () => {
+  let fakeNow = 3_000_000;
+  const server = createRelayServer({
+    host: '127.0.0.1',
+    port: 0,
+    ttlMs: 30_000,
+    maxPacketsPerSec: 10_000,
+    now: () => fakeNow,
+  });
+  await server.start();
+  try {
+    const macA = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02];
+    server.socket.emit('message', encodeJoin('CAP01', macA, 3074), {
+      address: '198.51.100.20',
+      port: 40000,
+    });
+    // Simulate 90 ephemeral QoS probe sockets (bindPort=0) from the same member.
+    for (let i = 1; i <= 90; i++) {
+      fakeNow += 50;
+      server.socket.emit('message', encodeJoin('CAP01', macA, 0), {
+        address: '198.51.100.20',
+        port: 50000 + i,
+      });
+    }
+    assert.deepEqual(server.stats(), { rooms: 1, members: 1 });
+    fakeNow += 31_000;
+    server.sweepExpired();
+    assert.deepEqual(server.stats(), { rooms: 0, members: 0 });
+  } finally {
+    await server.stop();
+  }
+});
+
+test('failed start cleans up listening listener on bind error', async () => {
+  const occupied = dgram.createSocket('udp4');
+  await new Promise((resolve) => occupied.bind(0, '127.0.0.1', resolve));
+  const busyPort = occupied.address().port;
+  const server = createRelayServer({ host: '127.0.0.1', port: busyPort });
+  try {
+    await assert.rejects(() => server.start());
+    assert.equal(server.socket.listenerCount('listening'), 0);
+  } finally {
+    await new Promise((resolve) => occupied.close(() => resolve()));
+    await server.stop().catch(() => {});
+  }
+});

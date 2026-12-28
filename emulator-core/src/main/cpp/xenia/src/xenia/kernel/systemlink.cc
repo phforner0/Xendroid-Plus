@@ -162,6 +162,9 @@ struct State {
 };
 
 std::atomic<bool> state_initialized{false};
+std::mutex state_init_mutex;
+std::atomic<uint16_t> qos_registered_host_port{0};
+std::atomic<uint64_t> qos_registered_fd{static_cast<uint64_t>(-1)};
 
 bool ParseAddress(const std::string& text, uint32_t* out) {
   in_addr a;
@@ -199,6 +202,19 @@ bool InitP2p(State& s) {
   const uint16_t offset = p2p::ClampPortOffset(cvars::systemlink_port_offset);
   auto& p2p_mgr = net::P2pManager::Instance();
   p2p_mgr.SetPortOffset(offset);
+  const uint16_t qos_port = qos_registered_host_port.load(std::memory_order_acquire);
+  if (qos_port != 0) {
+    p2p_mgr.RegisterSocket(qos_port);
+  }
+  // If P2P was already started via JNI (overlay, deep-link, or Worker) before
+  // the title's first XNet call triggered systemlink::Get(), adopt the live
+  // virtual subnet instead of clobbering an active Client with StartHost().
+  if (p2p_mgr.IsActive()) {
+    s.local = p2p_mgr.LocalVirtualIp();
+    s.mask = p2p::kSubnetMask;
+    s.broadcast = p2p::kSubnetBroadcast;
+    return true;
+  }
   if (!invite.empty()) {
     if (invite.rfind(p2p::kOfferPrefix, 0) == 0) {
       const std::string answer = p2p_mgr.AcceptHostOffer(
@@ -360,6 +376,18 @@ void InitRelay(State& s) {
   s.relay_ctrl_sock = ctrl;
   s.relay_stop.store(false);
 
+  const uint64_t qos_fd = qos_registered_fd.load(std::memory_order_acquire);
+  if (qos_fd != static_cast<uint64_t>(-1)) {
+    {
+      std::lock_guard<std::mutex> lock(s.relay_sockets_mutex);
+      s.relay_sockets[qos_fd] = kQosPort;
+    }
+    const std::vector<uint8_t> qos_join =
+        relay::EncodeJoin(s.relay_room, s.mac, kQosPort);
+    SendRelayPacket(static_cast<socket_t>(qos_fd), s.relay_ip, s.relay_port,
+                    qos_join);
+  }
+
   XELOGI("System link: relay connected to {}:{} room {} as {} ({} peer(s))",
          host, port, room, AddressText(s.local), ack.peer_count);
 
@@ -433,96 +461,109 @@ void FindInterface(State& s) {
 
 State& Get() {
   static State state;
-  static std::once_flag once;
-  std::call_once(once, []() {
-    State& s = state;
-    if (!cvars::systemlink_address.empty() &&
-        !ParseAddress(Trim(cvars::systemlink_address), &s.local)) {
-      XELOGW("System link: systemlink_address {} is not an IPv4 address",
-             cvars::systemlink_address);
-    }
+  if (state_initialized.load(std::memory_order_acquire)) {
+    return state;
+  }
+  std::lock_guard<std::mutex> init_lock(state_init_mutex);
+  if (state_initialized.load(std::memory_order_acquire)) {
+    return state;
+  }
+  State& s = state;
+  s.local = 0;
+  s.broadcast = kAllOnes;
+  s.mask = 0;
+  std::memset(s.mac, 0, sizeof(s.mac));
+  s.peers.clear();
+  {
+    std::lock_guard<std::mutex> rlock(s.mutex);
+    s.remotes.clear();
+  }
+  if (!cvars::systemlink_address.empty() &&
+      !ParseAddress(Trim(cvars::systemlink_address), &s.local)) {
+    XELOGW("System link: systemlink_address {} is not an IPv4 address",
+           cvars::systemlink_address);
+  }
 
-    const std::string bcast = Trim(cvars::systemlink_broadcast);
-    if (!bcast.empty()) {
-      const auto slash = bcast.find('/');
-      uint32_t address;
-      if (ParseAddress(bcast.substr(0, slash), &address)) {
-        s.broadcast = address;
-        if (slash != std::string::npos) {
-          s.mask = PrefixMask(
-              static_cast<unsigned>(std::strtoul(bcast.c_str() + slash + 1,
-                                                 nullptr, 10)));
-        }
-      } else {
-        XELOGW("System link: systemlink_broadcast {} is not A.B.C.D/BITS",
-               bcast);
-      }
-    }
-
-    FindInterface(s);
-
-    std::string peers = cvars::systemlink_peers;
-    size_t at = 0;
-    while (at <= peers.size()) {
-      size_t end = peers.find_first_of(", ;", at);
-      if (end == std::string::npos) {
-        end = peers.size();
-      }
-      // A port after the address is the title's own; the address is enough.
-      const std::string item = Trim(peers.substr(at, end - at));
-      const std::string host = item.substr(0, item.find(':'));
-      uint32_t address;
-      if (!host.empty()) {
-        if (ParseAddress(host, &address)) {
-          s.peers.push_back(address);
-        } else {
-          XELOGW("System link: peer {} is not an IPv4 address", item);
-        }
-      }
-      at = end + 1;
-    }
-
-    unsigned mac[6];
-    if (std::sscanf(cvars::systemlink_mac.c_str(),
-                    "%2x:%2x:%2x:%2x:%2x:%2x", &mac[0], &mac[1], &mac[2],
-                    &mac[3], &mac[4], &mac[5]) == 6) {
-      for (int i = 0; i < 6; i++) {
-        s.mac[i] = static_cast<uint8_t>(mac[i]);
+  const std::string bcast = Trim(cvars::systemlink_broadcast);
+  if (!bcast.empty()) {
+    const auto slash = bcast.find('/');
+    uint32_t address;
+    if (ParseAddress(bcast.substr(0, slash), &address)) {
+      s.broadcast = address;
+      if (slash != std::string::npos) {
+        s.mask = PrefixMask(
+            static_cast<unsigned>(std::strtoul(bcast.c_str() + slash + 1,
+                                               nullptr, 10)));
       }
     } else {
-      // Microsoft's prefix marked locally administered (no real console has
-      // it), then the address: two devices on one network never share it.
-      s.mac[0] = 0x02;
-      s.mac[1] = 0x22;
-      s.mac[2] = 0x48;
-      s.mac[3] = static_cast<uint8_t>(s.local >> 16);
-      s.mac[4] = static_cast<uint8_t>(s.local >> 8);
-      s.mac[5] = static_cast<uint8_t>(s.local);
+      XELOGW("System link: systemlink_broadcast {} is not A.B.C.D/BITS",
+             bcast);
     }
+  }
 
-    net::NatTraversalService::Instance().SetPortOffset(
-        cvars::systemlink_port_offset);
-    net::P2pManager::Instance().SetPortOffset(
-        p2p::ClampPortOffset(cvars::systemlink_port_offset));
+  FindInterface(s);
 
-    const std::string mode = LowerTrim(cvars::systemlink_mode);
-    if (mode != "lan") {
-      if (!InitP2p(s) && mode != "p2p") {
-        InitRelay(s);
+  std::string peers = cvars::systemlink_peers;
+  size_t at = 0;
+  while (at <= peers.size()) {
+    size_t end = peers.find_first_of(", ;", at);
+    if (end == std::string::npos) {
+      end = peers.size();
+    }
+    // A port after the address is the title's own; the address is enough.
+    const std::string item = Trim(peers.substr(at, end - at));
+    const std::string host = item.substr(0, item.find(':'));
+    uint32_t address;
+    if (!host.empty()) {
+      if (ParseAddress(host, &address)) {
+        s.peers.push_back(address);
+      } else {
+        XELOGW("System link: peer {} is not an IPv4 address", item);
       }
     }
-    state_initialized.store(true);
+    at = end + 1;
+  }
 
-    if (cvars::systemlink) {
-      XELOGI(
-          "System link: this console is {} ({:02X}:{:02X}:{:02X}:{:02X}:{:02X}:"
-          "{:02X}) (.{}), broadcasts to {} (/{}), {} peers named",
-          s.local ? AddressText(s.local) : std::string("not on a network"),
-          s.mac[0], s.mac[1], s.mac[2], s.mac[3], s.mac[4], s.mac[5],
-          s.local & 0xFF, AddressText(s.broadcast), __builtin_popcount(s.mask),
-          s.peers.size());
+  unsigned mac[6];
+  if (std::sscanf(cvars::systemlink_mac.c_str(),
+                  "%2x:%2x:%2x:%2x:%2x:%2x", &mac[0], &mac[1], &mac[2],
+                  &mac[3], &mac[4], &mac[5]) == 6) {
+    for (int i = 0; i < 6; i++) {
+      s.mac[i] = static_cast<uint8_t>(mac[i]);
     }
-  });
+  } else {
+    // Microsoft's prefix marked locally administered (no real console has
+    // it), then the address: two devices on one network never share it.
+    s.mac[0] = 0x02;
+    s.mac[1] = 0x22;
+    s.mac[2] = 0x48;
+    s.mac[3] = static_cast<uint8_t>(s.local >> 16);
+    s.mac[4] = static_cast<uint8_t>(s.local >> 8);
+    s.mac[5] = static_cast<uint8_t>(s.local);
+  }
+
+  net::NatTraversalService::Instance().SetPortOffset(
+      cvars::systemlink_port_offset);
+  net::P2pManager::Instance().SetPortOffset(
+      p2p::ClampPortOffset(cvars::systemlink_port_offset));
+
+  const std::string mode = LowerTrim(cvars::systemlink_mode);
+  if (mode != "lan") {
+    if (!InitP2p(s) && mode != "p2p") {
+      InitRelay(s);
+    }
+  }
+  state_initialized.store(true, std::memory_order_release);
+
+  if (cvars::systemlink) {
+    XELOGI(
+        "System link: this console is {} ({:02X}:{:02X}:{:02X}:{:02X}:{:02X}:"
+        "{:02X}) (.{}), broadcasts to {} (/{}), {} peers named",
+        s.local ? AddressText(s.local) : std::string("not on a network"),
+        s.mac[0], s.mac[1], s.mac[2], s.mac[3], s.mac[4], s.mac[5],
+        s.local & 0xFF, AddressText(s.broadcast), __builtin_popcount(s.mask),
+        s.peers.size());
+  }
   return state;
 }
 
@@ -746,8 +787,10 @@ void AnswerProbes() {
   }
   XELOGI("System link: answering QoS probes on port {} (guest {})",
          qos_host_port, kQosPort);
+  qos_registered_host_port.store(qos_host_port, std::memory_order_release);
+  qos_registered_fd.store(static_cast<uint64_t>(s), std::memory_order_release);
   if (RelayActive()) {
-    RelayRegisterSocket(static_cast<uint64_t>(s), qos_host_port);
+    RelayRegisterSocket(static_cast<uint64_t>(s), kQosPort);
   }
   P2pRegisterSocket(qos_host_port);
   std::vector<uint8_t> in(relay::kDataHeaderSize + kQosHeader + 2 +
@@ -889,7 +932,8 @@ void Shutdown() {
   }
   net::P2pManager::Instance().Shutdown();
   net::NatTraversalService::Instance().Shutdown();
-  if (state_initialized.load()) {
+  std::lock_guard<std::mutex> init_lock(state_init_mutex);
+  if (state_initialized.load(std::memory_order_acquire)) {
     State& s = Get();
     s.relay_stop.store(true);
     s.relay_cv.notify_all();
@@ -906,6 +950,11 @@ void Shutdown() {
       close_socket(s.relay_ctrl_sock);
       s.relay_ctrl_sock = INVALID_SOCKET;
     }
+    {
+      std::lock_guard<std::mutex> slock(s.relay_sockets_mutex);
+      s.relay_sockets.clear();
+    }
+    state_initialized.store(false, std::memory_order_release);
   }
 }
 
@@ -1091,11 +1140,12 @@ QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
     socklen_t local_len = sizeof(local);
     if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &local_len) == 0) {
       local_port = ntohs(local.sin_port);
+      local_guest_port = GuestPort(local_port);
     }
     uint8_t mac[6];
     MacAddress(mac);
     const std::vector<uint8_t> join_pkt =
-        relay::EncodeJoin(RelayRoom(), mac, local_port);
+        relay::EncodeJoin(RelayRoom(), mac, local_guest_port);
     SendRelayPacket(s, RelayServerAddress(), RelayServerPort(), join_pkt);
     to.sin_port = htons(RelayServerPort());
     to.sin_addr.s_addr = htonl(RelayServerAddress());
@@ -1122,7 +1172,7 @@ QosResult QosProbe(uint32_t address, const uint8_t kid[8], unsigned probes) {
                                              true);
     } else if (via_relay) {
       const std::vector<uint8_t> wrapped = relay::EncodeData(
-          RelayRoom(), address, local_port, kQosPort, probe.data(),
+          RelayRoom(), address, local_guest_port, kQosPort, probe.data(),
           probe.size());
       sendto(s, reinterpret_cast<const char*>(wrapped.data()),
              static_cast<int>(wrapped.size()), 0,

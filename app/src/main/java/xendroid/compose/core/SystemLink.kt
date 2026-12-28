@@ -127,20 +127,40 @@ object SystemLink {
             ?.apply { setReferenceCounted(false) }
 
     /**
-     * This device's Ethernet address for its XNADDR, made once and kept.
+     * This device's Ethernet address for its XNADDR, stored in an atomic file in `filesDir` so
+     * `:main` and `:emu` always read the exact same MAC without `SharedPreferences` cross-process drift.
      */
     fun macAddress(context: Context): String {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        prefs.getString(KEY_MAC, null)?.let { if (MAC.matches(it)) return it }
-        val tail = ByteArray(3).also { SecureRandom().nextBytes(it) }
-        val mac = (byteArrayOf(0x02, 0x22, 0x48) + tail).joinToString(":") { "%02X".format(it.toInt() and 0xFF) }
-        prefs.edit().putString(KEY_MAC, mac).apply()
+        val appCtx = context.applicationContext
+        val macFile = java.io.File(appCtx.filesDir, "systemlink_mac.txt")
+        runCatching { macFile.takeIf { it.isFile }?.readText()?.trim() }
+            .getOrNull()
+            ?.takeIf { MAC.matches(it) }
+            ?.let { return it }
+
+        val prefs = appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val existing = prefs.getString(KEY_MAC, null)?.trim()?.takeIf { MAC.matches(it) }
+        val mac = existing ?: run {
+            val tail = ByteArray(3).also { SecureRandom().nextBytes(it) }
+            (byteArrayOf(0x02, 0x22, 0x48) + tail).joinToString(":") { "%02X".format(it.toInt() and 0xFF) }
+        }
+        runCatching {
+            val tmp = java.io.File(appCtx.filesDir, "systemlink_mac.txt.tmp.${android.os.Process.myPid()}")
+            tmp.writeText(mac)
+            if (!tmp.renameTo(macFile)) {
+                tmp.delete()
+                macFile.writeText(mac)
+            }
+        }
+        if (existing == null) prefs.edit().putString(KEY_MAC, mac).apply()
         return mac
     }
 
     /** A new Ethernet address, for a device whose data was copied from another one. */
     fun resetMacAddress(context: Context) {
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_MAC).apply()
+        val appCtx = context.applicationContext
+        runCatching { java.io.File(appCtx.filesDir, "systemlink_mac.txt").delete() }
+        appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_MAC).apply()
     }
 
     internal fun rankInterface(interfaceName: String): Int {
@@ -292,24 +312,37 @@ object SystemLink {
         }
     }
 
-    /** Parses "host" or "host:port" (optional "udp://" prefix) into (host, port). */
+    /** Parses "host", "host:port", or "[ipv6]:port" (optional "udp://" prefix) into (host, port). */
     fun parseRelayHostPort(raw: String): Pair<String, Int>? {
         var trimmed = raw.trim().trim('"').trim()
         if (trimmed.startsWith("udp://", ignoreCase = true)) {
             trimmed = trimmed.substring(6)
         }
         if (trimmed.isEmpty()) return null
-        val colon = trimmed.lastIndexOf(':')
         val host: String
         val port: Int
-        if (colon >= 0) {
-            host = trimmed.substring(0, colon)
-            val portStr = trimmed.substring(colon + 1)
-            port = portStr.toIntOrNull() ?: return null
-            if (port !in 1..65535) return null
+        if (trimmed.startsWith('[')) {
+            val close = trimmed.indexOf(']')
+            if (close <= 1) return null
+            host = trimmed.substring(1, close)
+            val rest = trimmed.substring(close + 1)
+            port = when {
+                rest.isEmpty() -> DEFAULT_RELAY_PORT
+                rest.startsWith(':') -> rest.substring(1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+                else -> return null
+            }
         } else {
-            host = trimmed
-            port = DEFAULT_RELAY_PORT
+            val firstColon = trimmed.indexOf(':')
+            val lastColon = trimmed.lastIndexOf(':')
+            if (lastColon >= 0 && firstColon == lastColon) {
+                host = trimmed.substring(0, lastColon)
+                val portStr = trimmed.substring(lastColon + 1)
+                port = portStr.toIntOrNull() ?: return null
+                if (port !in 1..65535) return null
+            } else {
+                host = trimmed
+                port = DEFAULT_RELAY_PORT
+            }
         }
         if (host.isEmpty() || host.any { it <= ' ' || it == '/' }) return null
         return host to port
@@ -327,11 +360,14 @@ object SystemLink {
         }
     }
 
+    private val P2P_TOKEN_EXACT = Regex("^XDP2[OA]:[A-Za-z0-9_\\-+/=]+$")
+    private val P2P_TOKEN_FIND = Regex("(XDP2[OA]:[A-Za-z0-9_\\-+/=]+)")
+    private val JOIN_URI_FIND = Regex("xendroid://join\\?[^\\s\"'<>]+", RegexOption.IGNORE_CASE)
+    private val RELAY_INVITE_FIND = Regex("Room:\\s*([A-Z0-9]{1,8})\\s*\\|\\s*Relay:\\s*([^\\s|]+)", RegexOption.IGNORE_CASE)
+
     fun isValidP2pToken(raw: String): Boolean {
         val t = raw.trim().trim('"')
-        if (t.startsWith(P2P_OFFER_PREFIX)) return t.length > P2P_OFFER_PREFIX.length
-        if (t.startsWith(P2P_ANSWER_PREFIX)) return t.length > P2P_ANSWER_PREFIX.length
-        return false
+        return P2P_TOKEN_EXACT.matches(t)
     }
 
     fun normalizeTitleId(raw: String?): String? =
@@ -369,17 +405,34 @@ object SystemLink {
         return "$JOIN_SCHEME://$JOIN_HOST?$query"
     }
 
-    /** Parses `xendroid://join?...` deep-links or pasted `XDP2O:` / `XDP2A:` tokens. */
+    /**
+     * Parses `xendroid://join?...` deep-links, pasted `XDP2O:` / `XDP2A:` tokens (including
+     * multiline share messages that append a deep-link or chat prose), or `formatInvite()` relay
+     * invitations.
+     */
     fun parseJoinInput(raw: String?): JoinInvite? {
         val trimmed = raw?.trim()?.trim('"').orEmpty()
         if (trimmed.isEmpty()) return null
-        if (trimmed.startsWith(P2P_OFFER_PREFIX)) {
-            val payload = trimmed.removePrefix(P2P_OFFER_PREFIX).trim()
-            return if (payload.isNotEmpty()) JoinInvite.P2pOffer("$P2P_OFFER_PREFIX$payload") else null
+        // Check embedded or standalone deep-link first so titleId metadata is preserved even when
+        // the user pastes a multiline Share message ("XDP2O:...\n\nxendroid://join?...").
+        JOIN_URI_FIND.find(trimmed)?.value?.let { uriStr ->
+            parseJoinUri(uriStr)?.let { return it }
         }
-        if (trimmed.startsWith(P2P_ANSWER_PREFIX)) {
-            val payload = trimmed.removePrefix(P2P_ANSWER_PREFIX).trim()
-            return if (payload.isNotEmpty()) JoinInvite.P2pAnswer("$P2P_ANSWER_PREFIX$payload") else null
+        // Extract a clean single-token XDP2O:/XDP2A: without trailing lines or prose.
+        P2P_TOKEN_FIND.find(trimmed)?.groupValues?.getOrNull(1)?.let { token ->
+            return if (token.startsWith(P2P_OFFER_PREFIX)) {
+                JoinInvite.P2pOffer(token)
+            } else {
+                JoinInvite.P2pAnswer(token)
+            }
+        }
+        // Support pasting the human-readable relay invite produced by formatInvite().
+        RELAY_INVITE_FIND.find(trimmed)?.let { m ->
+            val room = normalizeRoomCode(m.groupValues[1])
+            val relay = m.groupValues[2].trim()
+            if (room.isNotEmpty() && parseRelayHostPort(relay) != null) {
+                return JoinInvite.RelayRoom(relay, room)
+            }
         }
         return parseJoinUri(trimmed)
     }

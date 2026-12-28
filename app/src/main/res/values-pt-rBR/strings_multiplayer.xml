@@ -178,4 +178,8 @@
     <string name="mp_nat_unavailable">O teste de rede não está disponível agora.</string>
     <string name="mp_nat_failed">O teste de rede falhou. Tente de novo.</string>
     <string name="mp_room_not_saved">Não foi possível salvar a sala neste aparelho, e o jogo abriria fora dela. Libere espaço e tente de novo.</string>
+    <string name="mp_live_strict_nat_note">NAT Estrito/Simétrico detectado: o Xenia-WebServices (Xbox Live) não tem relay UDP nem suporta convites in-game. Entre pelas salas abertas ou troque para System Link (P2P/Relay) em redes CGNAT ou no mesmo Wi-Fi.</string>
+    <string name="mp_live_invites_note">Aviso: o servidor público Xenia-WebServices não suporta convites Xbox Live dentro do jogo; entre pelas salas abertas ou use System Link para partidas privadas.</string>
+    <string name="mp_switch_to_system_link">Trocar para System Link</string>
+    <string name="mp_p2p_worker_closed">Sala do Worker %1$s encerrada pelo host ou expirada.</string>
 </resources>

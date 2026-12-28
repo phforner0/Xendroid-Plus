@@ -158,7 +158,7 @@ struct WSASendToData {
 };
 
 struct WSARecvFromData {
-  std::shared_ptr<XWSABUF> buffers;
+  std::shared_ptr<XWSABUF[]> buffers;
   uint32_t num_buffers;
   xe::be<uint32_t>* num_bytes_recv;
   xe::be<uint32_t>* flags;

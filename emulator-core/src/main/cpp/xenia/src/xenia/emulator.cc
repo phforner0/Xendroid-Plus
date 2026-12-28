@@ -409,14 +409,13 @@ void Emulator::Shutdown() {
   audio_system_.reset();
   audio_media_player_.reset();
 
-  if (xbox_live_api_) {
-    xbox_live_api_->Shutdown();
-  }
   if (kernel_state_ && kernel_state_->xam_state()) {
     kernel_state_->xam_state()->StopPeriodicMaintenance();
   }
   if (xbox_live_api_) {
+    // Delete active sessions before Shutdown() cancels HttpClient.
     xbox_live_api_->DeleteAllSessionsByMac();
+    xbox_live_api_->Shutdown();
   }
   if (kernel_state_ && kernel_state_->xam_state()) {
     kernel_state_->xam_state()->OnTitleTerminated();

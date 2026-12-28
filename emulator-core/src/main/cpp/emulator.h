@@ -39,6 +39,9 @@ namespace ae{
     extern void RequestPresentationRefresh();
 
     extern void main_thr();
+    extern void reset_boot_config_ready();
+    extern void set_boot_config_ready();
+    extern bool is_boot_config_ready();
     extern void key_event(int key_code,bool pressed,int value);
     // Player slots P2-P4 (P1 = key_event): input, controller hotplug and guest rumble.
     extern void key_event_slot(int slot,int key_code,bool pressed,int value);

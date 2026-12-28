@@ -537,11 +537,11 @@ void XLiveAPI::Init() {
                                                        dummy_friends_count_);
   }
 
-  // Delete sessions on start-up.
+  // Delete stale sessions for this console's MAC on start-up.
   if (IsInitCancelled()) {
     return;
   }
-  DeleteAllSessions();
+  DeleteAllSessionsByMac();
 
   if (kernel_state() && kernel_state()->is_title_open() &&
       IsConnectedToServer() && !IsInitCancelled()) {
@@ -758,14 +758,48 @@ std::string XLiveAPI::GetStatusJson() const {
   }
   const std::string api_addr = GetApiAddress();
   const std::string online = ResolvePublicIpString();
+  auto escape_json = [](std::string_view in) {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (unsigned char c : in) {
+      switch (c) {
+        case '"':
+          out += "\\\"";
+          break;
+        case '\\':
+          out += "\\\\";
+          break;
+        case '\n':
+          out += "\\n";
+          break;
+        case '\r':
+          out += "\\r";
+          break;
+        case '\t':
+          out += "\\t";
+          break;
+        default:
+          if (c < 0x20) {
+            char buf[8];
+            std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+            out += buf;
+          } else {
+            out.push_back(static_cast<char>(c));
+          }
+          break;
+      }
+    }
+    return out;
+  };
   std::ostringstream ss;
   ss << "{";
+  ss << "\"config_ready\":true,";
   ss << "\"network_enabled\":" << (cvars::network_enabled ? "true" : "false") << ",";
   ss << "\"network_mode\":" << GetCurrentNetworkMode() << ",";
   ss << "\"init_state\":\"" << state_str << "\",";
   ss << "\"connected\":" << (IsConnectedToServer() ? "true" : "false") << ",";
-  ss << "\"api_address\":\"" << api_addr << "\",";
-  ss << "\"online_ip\":\"" << online << "\",";
+  ss << "\"api_address\":\"" << escape_json(api_addr) << "\",";
+  ss << "\"online_ip\":\"" << escape_json(online) << "\",";
   ss << "\"player_port\":" << GetPlayerPort() << ",";
   ss << "\"nat_type\":" << GetNatType() << ",";
   ss << "\"upnp_enabled\":" << (cvars::upnp ? "true" : "false") << ",";
@@ -949,7 +983,13 @@ std::unique_ptr<HTTPResponseObjectJSON> XLiveAPI::SendDelete(
   }
 
   chunk = ToResponseData(res);
-  if (chunk.http_code == HTTP_STATUS_CODE::HTTP_OK) {
+  if (chunk.http_code == HTTP_STATUS_CODE::HTTP_OK ||
+      chunk.http_code == 204) {
+    return PraseResponse(chunk);
+  }
+  if (chunk.http_code == HTTP_STATUS_CODE::HTTP_NOT_FOUND) {
+    XELOGI("XLiveAPI::Delete: resource already absent (HTTP 404) at {}",
+           endpoint);
     return PraseResponse(chunk);
   }
 
@@ -1841,8 +1881,10 @@ void XLiveAPI::DeleteAllSessionsByMac() {
 
   std::unique_ptr<HTTPResponseObjectJSON> response = Delete(endpoint);
 
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("Failed to delete all sessions");
+  const uint32_t code = response->StatusCode();
+  if (code != HTTP_STATUS_CODE::HTTP_OK && code != 204 &&
+      code != HTTP_STATUS_CODE::HTTP_NOT_FOUND) {
+    XELOGE("Failed to delete all sessions (HTTP {})", code);
   }
 }
 
@@ -1865,24 +1907,18 @@ void XLiveAPI::DeleteSessionsAsync(const std::vector<uint64_t>& session_ids) {
     for (const auto& endpoint : endpoints) {
       const auto response = SendDelete(endpoint);
 
-      if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-        XELOGE("Failed to delete session: {}", endpoint);
+      const uint32_t code = response->StatusCode();
+      if (code != HTTP_STATUS_CODE::HTTP_OK && code != 204 &&
+          code != HTTP_STATUS_CODE::HTTP_NOT_FOUND) {
+        XELOGE("Failed to delete session: {} (HTTP {})", endpoint, code);
       }
     }
   });
 }
 
-void XLiveAPI::DeleteAllSessions() {
-  const std::string endpoint = BuildEndpoint(fmt::format("DeleteSessions"));
+void XLiveAPI::DeleteAllSessions() { DeleteAllSessionsByMac(); }
 
-  std::unique_ptr<HTTPResponseObjectJSON> response = Delete(endpoint);
-
-  if (response->StatusCode() != HTTP_STATUS_CODE::HTTP_OK) {
-    XELOGE("Failed to delete all sessions");
-  }
-}
-
-void XLiveAPI::XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data) {
+bool XLiveAPI::XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data) {
   std::string endpoint = BuildEndpoint(
       fmt::format("title/{:08X}/sessions", kernel_state()->title_id()));
 
@@ -1941,7 +1977,7 @@ void XLiveAPI::XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data) {
   bool valid = session.Serialize(session_output);
   if (!valid) {
     XELOGW("XSessionCreate: failed to serialize session JSON");
-    return;
+    return false;
   }
 
   std::unique_ptr<HTTPResponseObjectJSON> response =
@@ -1950,10 +1986,11 @@ void XLiveAPI::XSessionCreate(uint64_t sessionId, XGI_SESSION_CREATE* data) {
   if (!IsHttpPostSuccess(response->StatusCode())) {
     XELOGW("XSessionCreate error message: {}", response->Message());
 
-    return;
+    return false;
   }
 
   XELOGI("XSessionCreate POST Success");
+  return true;
 }
 
 // 4D5308AB doesn't contain XPROPERTY_GAMER_HOSTNAME in XMAT but nevertheless is

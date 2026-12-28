@@ -91,6 +91,9 @@ class P2pManager {
   std::string LastGeneratedInvite() const;
 
   bool RemovePeer(uint32_t peer_virtual_ip);
+  // Resets active ICE peers/role/injector while keeping registered game UDP
+  // host ports intact so reconnecting P2P mid-session still delivers packets.
+  void ResetSession();
   void Shutdown();
 
   bool IsActive() const;
@@ -134,7 +137,8 @@ class P2pManager {
 
   std::shared_ptr<PeerSession> CreateAgentSession(
       uint32_t peer_virtual_ip, const std::string& stun_server,
-      uint16_t* chosen_local_port_out, bool enable_upnp = false);
+      uint16_t* chosen_local_port_out, bool enable_upnp = false,
+      const std::string& remote_sdp = {});
 
   void PingPeers() const;
   static void SendPing(PeerSession& peer, uint8_t kind, const uint8_t* payload);

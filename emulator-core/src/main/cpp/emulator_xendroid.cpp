@@ -100,9 +100,18 @@ static void j_setup_context(JNIEnv* env,jobject self,jobject context ){
 //public native void setup_launch_args(String[] args);
 static void j_setup_launch_args(JNIEnv* env,jobject self,jobjectArray args ){
     g_launch_args.clear();
-    for(int i=0;i<env->GetArrayLength(args);i++){
-        jstring arg=(jstring)env->GetObjectArrayElement(args,i);
-        g_launch_args.push_back(env->GetStringUTFChars(arg,NULL) );
+    if (!args) return;
+    const jsize len = env->GetArrayLength(args);
+    g_launch_args.reserve(static_cast<size_t>(len > 0 ? len : 0));
+    for (jsize i = 0; i < len; ++i) {
+        jstring arg = (jstring)env->GetObjectArrayElement(args, i);
+        if (!arg) continue;
+        const char* chars = env->GetStringUTFChars(arg, NULL);
+        if (chars) {
+            g_launch_args.emplace_back(chars);
+            env->ReleaseStringUTFChars(arg, chars);
+        }
+        env->DeleteLocalRef(arg);
     }
 }
 
@@ -2470,6 +2479,7 @@ namespace ae {
     extern int32_t live_patch_import(const std::string& file_name,
                                      const std::string& toml_content);
     extern bool netplay_status_json(std::string& out);
+    extern bool is_boot_config_ready();
 }
 
 namespace {
@@ -2479,6 +2489,32 @@ std::string jstring_to_std_string(JNIEnv* env, jstring s) {
     if (!chars) return "";
     std::string out(chars);
     env->ReleaseStringUTFChars(s, chars);
+    return out;
+}
+
+std::string escape_json_str(std::string_view in) {
+    std::string out;
+    out.reserve(in.size() + 8);
+    for (unsigned char c : in) {
+        switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
     return out;
 }
 }  // namespace
@@ -2555,6 +2591,8 @@ static jstring j_p2p_create_offer_preview(JNIEnv* env, jobject thiz,
                                           jstring stun_server,
                                           jstring local_addrs_csv,
                                           jint port_offset) {
+    static std::mutex preview_mutex;
+    std::lock_guard<std::mutex> lk(preview_mutex);
     auto& mgr = xe::kernel::net::P2pManager::Instance();
     if (mgr.IsActive()) {
         const std::string active_invite =
@@ -2568,7 +2606,7 @@ static jstring j_p2p_create_offer_preview(JNIEnv* env, jobject thiz,
     const std::string invite = mgr.CreateHostOffer(
         stun.empty() ? cvars::systemlink_stun_server : stun, local_addrs,
         clamped_offset, 2500, nullptr, false);
-    mgr.Shutdown();
+    mgr.ResetSession();
     return env->NewStringUTF(invite.c_str());
 }
 
@@ -2605,7 +2643,7 @@ static jboolean j_p2p_remove_peer(JNIEnv* env, jobject thiz, jstring peer_virtua
         return JNI_FALSE;
     }
     if (vip_str.empty() || vip_str == "all" || vip_str == "*") {
-        p2p.Shutdown();
+        p2p.ResetSession();
         ae::live_patches_notify_mp_state();
         return JNI_TRUE;
     }
@@ -2627,15 +2665,36 @@ static jstring j_p2p_status_json(JNIEnv* env, jobject thiz) {
 }
 
 static jstring j_netplay_status_json(JNIEnv* env, jobject thiz) {
+    const bool config_ready = ae::is_boot_config_ready();
     std::string json;
-    if (ae::netplay_status_json(json)) return env->NewStringUTF(json.c_str());
+    if (config_ready && ae::netplay_status_json(json)) {
+        return env->NewStringUTF(json.c_str());
+    }
     std::ostringstream ss;
     ss << "{";
+    ss << "\"config_ready\":" << (config_ready ? "true" : "false") << ",";
+    if (!config_ready) {
+        // Avoid reading std::string cvars while ae::main_thr is parsing args/config.
+        ss << "\"network_enabled\":false,";
+        ss << "\"network_mode\":0,";
+        ss << "\"init_state\":\"pending\",";
+        ss << "\"connected\":false,";
+        ss << "\"api_address\":\"\",";
+        ss << "\"online_ip\":\"0.0.0.0\",";
+        ss << "\"player_port\":36000,";
+        ss << "\"nat_type\":3,";
+        ss << "\"upnp_enabled\":false,";
+        ss << "\"systemlink_active\":false,";
+        ss << "\"p2p_active\":false,";
+        ss << "\"nat\":" << xe::kernel::net::NatTraversalService::Instance().GetStatusJson();
+        ss << "}";
+        return env->NewStringUTF(ss.str().c_str());
+    }
     ss << "\"network_enabled\":" << (cvars::network_enabled ? "true" : "false") << ",";
     ss << "\"network_mode\":" << xe::kernel::XLiveAPI::GetCurrentNetworkMode() << ",";
     ss << "\"init_state\":\"pending\",";
     ss << "\"connected\":false,";
-    ss << "\"api_address\":\"" << xe::kernel::XLiveAPI::GetApiAddress() << "\",";
+    ss << "\"api_address\":\"" << escape_json_str(xe::kernel::XLiveAPI::GetApiAddress()) << "\",";
     ss << "\"online_ip\":\"0.0.0.0\",";
     ss << "\"player_port\":"
        << xe::kernel::net::NatTraversalService::Instance().TranslateGuestPort(36000) << ",";

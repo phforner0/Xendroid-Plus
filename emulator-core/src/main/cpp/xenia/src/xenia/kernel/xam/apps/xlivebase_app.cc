@@ -631,8 +631,10 @@ X_HRESULT XLiveBaseApp::XPresenceCreateEnumerator(uint32_t buffer_ptr,
   const auto user_xuid =
       kernel_state_->xam_state()->GetUserProfile(user_index)->xuid();
 
+  const uint32_t effective_page =
+      max_peers ? std::min<uint32_t>(max_peers, num_peers) : num_peers;
   auto e = make_object<XStaticEnumerator<X_ONLINE_PRESENCE>>(kernel_state_,
-                                                             num_peers);
+                                                             effective_page);
   auto result = e->Initialize(user_index, app_id(), 0x5801A, 0x5801B, 0);
 
   if (XFAILED(result)) {
@@ -642,7 +644,11 @@ X_HRESULT XLiveBaseApp::XPresenceCreateEnumerator(uint32_t buffer_ptr,
   const auto peer_xuids =
       std::vector<uint64_t>(peer_xuids_ptr, peer_xuids_ptr + num_peers);
 
-  for (auto i = starting_index; i < e->items_per_enumerate(); i++) {
+  const uint32_t end_index = static_cast<uint32_t>(std::min<uint64_t>(
+      static_cast<uint64_t>(peer_xuids.size()),
+      static_cast<uint64_t>(starting_index) +
+          static_cast<uint64_t>(e->items_per_enumerate())));
+  for (uint32_t i = starting_index; i < end_index; i++) {
     const xe::be<uint64_t> peer_xuid = peer_xuids[i];
 
     const auto friends_manager = kernel_state_->friends_manager();
@@ -955,7 +961,11 @@ X_HRESULT XLiveBaseApp::XFriendsCreateEnumerator(uint32_t buffer_ptr,
     return result;
   }
 
-  for (auto i = friends_starting_index; i < e->items_per_enumerate(); i++) {
+  const uint32_t end_index = static_cast<uint32_t>(std::min<uint64_t>(
+      static_cast<uint64_t>(X_ONLINE_MAX_FRIENDS),
+      static_cast<uint64_t>(friends_starting_index) +
+          static_cast<uint64_t>(e->items_per_enumerate())));
+  for (uint32_t i = friends_starting_index; i < end_index; i++) {
     const auto peer = kernel_state_->friends_manager()->GetFriendFromIndex(
         profile->xuid(), i);
 
@@ -1660,9 +1670,13 @@ X_HRESULT XLiveBaseApp::XUserEstimateRankForRating(uint32_t buffer_ptr) {
 
   unmarshaller.ZeroResults();
 
+  const uint32_t raw_results_size =
+      unmarshaller.GetAsyncTask().GetXLiveAsyncTask()->results_size;
+  if (raw_results_size < sizeof(X_USER_ESTIMATE_RANK_RESULTS)) {
+    return X_E_INSUFFICIENT_BUFFER;
+  }
   const uint32_t max_num_ranks_results =
-      (unmarshaller.GetAsyncTask().GetXLiveAsyncTask()->results_size -
-       sizeof(X_USER_ESTIMATE_RANK_RESULTS)) /
+      (raw_results_size - sizeof(X_USER_ESTIMATE_RANK_RESULTS)) /
       sizeof(uint32_t);
 
   X_USER_ESTIMATE_RANK_RESULTS* estimate_rank_results_ptr =
@@ -1932,6 +1946,7 @@ X_HRESULT XLiveBaseApp::XStorageDownloadToMemory(uint32_t buffer_ptr,
             *extended_error = X_E_INSUFFICIENT_BUFFER;
           }
 
+          output_file->Destroy();
           return result;
         }
 
@@ -2485,9 +2500,18 @@ X_HRESULT XLiveBaseApp::XUserFindUsers(uint32_t buffer_ptr) {
   FIND_USER_INFO* user_results_ptr =
       memory_->TranslateVirtual<FIND_USER_INFO*>(users_address);
 
-  std::copy(resolved_users.cbegin(), resolved_users.cend(), user_results_ptr);
+  const uint32_t raw_results_size =
+      unmarshaller.GetAsyncTask().GetXLiveAsyncTask()->results_size;
+  const uint32_t avail_bytes =
+      raw_results_size > sizeof(FIND_USERS_RESPONSE)
+          ? raw_results_size - sizeof(FIND_USERS_RESPONSE)
+          : 0;
+  const size_t max_fit = avail_bytes / sizeof(FIND_USER_INFO);
+  const size_t copy_count = std::min(resolved_users.size(), max_fit);
 
-  results_ptr->results_size = static_cast<uint32_t>(resolved_users.size());
+  std::copy_n(resolved_users.cbegin(), copy_count, user_results_ptr);
+
+  results_ptr->results_size = static_cast<uint32_t>(copy_count);
   results_ptr->users_address = users_address;
 
   return X_E_SUCCESS;
@@ -3027,8 +3051,50 @@ X_HRESULT XLiveBaseApp::XPresenceGetState(uint32_t buffer_ptr,
   auto session_id_ptr = memory_->TranslateVirtual<XNKID*>(
       static_cast<uint32_t>(entry->session_id_ptr.argument_value_ptr));
 
-  *state_flags_ptr = 0;
-  *session_id_ptr = {};
+  if (state_flags_ptr) {
+    *state_flags_ptr = 0;
+  }
+  if (session_id_ptr) {
+    *session_id_ptr = {};
+  }
+
+  // Look up target XUID across signed-in users' friend lists & presence
+  // subscriptions instead of returning hardcoded zeros.
+  const auto friends_manager = kernel_state_->friends_manager();
+  const auto presence_manager = kernel_state_->presence_manager();
+  for (uint32_t slot = 0; slot < XUserMaxUserCount; ++slot) {
+    const auto profile = kernel_state_->xam_state()->GetUserProfile(slot);
+    if (!profile) {
+      continue;
+    }
+    if (friends_manager && friends_manager->IsFriend(profile->xuid(), xuid)) {
+      const auto fp =
+          friends_manager->GetFriendPresence(profile->xuid(), xuid);
+      if (fp.has_value()) {
+        if (state_flags_ptr) {
+          *state_flags_ptr = fp->state;
+        }
+        if (session_id_ptr) {
+          *session_id_ptr = fp->session_id;
+        }
+        break;
+      }
+    }
+    if (presence_manager &&
+        presence_manager->IsSubscribed(profile->xuid(), xuid)) {
+      const auto sub =
+          presence_manager->GetSubscription(profile->xuid(), xuid);
+      if (sub.has_value()) {
+        if (state_flags_ptr) {
+          *state_flags_ptr = sub->state;
+        }
+        if (session_id_ptr) {
+          *session_id_ptr = sub->session_id;
+        }
+        break;
+      }
+    }
+  }
 
   return X_E_SUCCESS;
 }

@@ -536,7 +536,7 @@ dword_result_t NetDll_WSARecvFrom_entry(
                           from_ptr, fromlen_ptr, overlapped_ptr);
   if (ret < 0) {
     XThread::SetLastError(socket->XWSAGetLastError());
-  } else if (ret >= 0 && !cvars::log_mask_ips && from_ptr) {
+  } else if (from_ptr && num_bytes_recv_ptr && !cvars::log_mask_ips) {
     XELOGNET("NetDll_WSARecvFrom: Received {} bytes from: {}:{}({})",
              static_cast<uint32_t>(*num_bytes_recv_ptr),
              ip_to_string(from_ptr->address_ip), from_ptr->address_port.get(),
@@ -751,11 +751,11 @@ dword_result_t NetDll_XNetGetTitleXnAddr_entry(dword_t caller,
   status |= XNADDR_STATUS::XNADDR_STATIC | XNADDR_STATUS::XNADDR_GATEWAY |
             XNADDR_STATUS::XNADDR_DNS;
 
-  if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
+  XLiveAPI::IpGetConsoleXnAddr(XnAddr_ptr);
+
+  if (XnAddr_ptr->inaOnline.s_addr) {
     status |= XNADDR_STATUS::XNADDR_ONLINE;
   }
-
-  XLiveAPI::IpGetConsoleXnAddr(XnAddr_ptr);
 
   return status;
 }
@@ -877,9 +877,11 @@ dword_result_t NetDll_XNetInAddrToServer_entry(dword_t caller,
     return X_WSA_ERROR::X_WSAEINVAL;
   }
 
-  pina->s_addr = htonl(server_addr);
+  if (pina) {
+    pina->s_addr = htonl(server_addr);
 
-  XELOGI("Server IP: {}", ip_to_string(*pina));
+    XELOGI("Server IP: {}", ip_to_string(*pina));
+  }
 
   return X_ERROR_SUCCESS;
 }
@@ -892,7 +894,8 @@ dword_result_t NetDll_XNetTsAddrToInAddr_entry(dword_t caller,
                                                pointer_t<in_addr> ina_ptr) {
   XELOGI("XNetTsAddrToInAddr");
 
-  if (!tsaddr_ptr || !service_id || !xnkid_ptr || !ina_ptr) {
+  if (!tsaddr_ptr || !service_id || !xnkid_ptr || !ina_ptr ||
+      !tsaddr_ptr->inaOnline.s_addr) {
     return X_WSA_ERROR::X_WSAEINVAL;
   }
 
@@ -1542,8 +1545,14 @@ dword_result_t NetDll_XNetQosListen_entry(
     return X_ERROR_SUCCESS;
   }
 
-  if (data_size > (uint32_t)(xnet_startup_params.cfgQosDataLimitDiv4 * 4)) {
-    assert_always();
+  const uint32_t qos_limit_div4 =
+      xnet_startup_params.cfgQosDataLimitDiv4
+          ? static_cast<uint32_t>(xnet_startup_params.cfgQosDataLimitDiv4)
+          : 64u;
+  if (data_size > qos_limit_div4 * 4u) {
+    XELOGW("XNetQosListen: data_size {} exceeds cfgQosDataLimitDiv4*4 ({})",
+           data_size.value(), qos_limit_div4 * 4u);
+    return X_WSA_ERROR::X_WSAEINVAL;
   }
 
   if (data == nullptr) {
@@ -1836,7 +1845,8 @@ dword_result_t NetDll_XNetQosLookup_entry(
       }
 
       // 415607DD and 415607D4 expect probes count, otherwise spams lookup.
-      qos_info.probes_xmit = probes_count.value();
+      // The request for data counts as a probe.
+      qos_info.probes_xmit = std::max(probes_count.value(), 1u);
       qos_info.probes_recv = probes_count.value();
       qos_info.rtt_min_in_msecs = 10;
       qos_info.rtt_med_in_msecs = 10;

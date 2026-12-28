@@ -42,6 +42,22 @@ class PatchStore(
                 runCatching { PatchTomlParser.parse(file.name, file.readText())?.copy(mine = true) }.getOrNull()
             }
 
+    /** Read-only effective patch state for diagnostics/inspection (never writes to [patchesDir]). */
+    fun readPatchesForTitle(titleId: String): List<PatchFile> =
+        assets.list()
+            .filter { it.length >= 8 && it.substring(0, 8).equals(titleId, ignoreCase = true) }
+            .sorted()
+            .mapNotNull { name ->
+                val onDisk = file(name)
+                val text = runCatching {
+                    if (onDisk.isFile) onDisk.readText() else assets.read(name)
+                }.getOrNull() ?: return@mapNotNull null
+                PatchTomlParser.parse(name, text)
+            } +
+            userFiles(titleId).mapNotNull { file ->
+                runCatching { PatchTomlParser.parse(file.name, file.readText())?.copy(mine = true) }.getOrNull()
+            }
+
     /** The text of each file of [titleId] as the emulator will read it, for conflict checks. */
     fun textsForTitle(titleId: String): List<Pair<PatchFile, String>> = patchesForTitle(titleId).map { file ->
         val onDisk = file(file.fileName)

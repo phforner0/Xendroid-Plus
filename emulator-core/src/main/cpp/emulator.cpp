@@ -375,7 +375,24 @@ static void j_save_config_entry(JNIEnv* env, jobject self, toml::table* config_t
             });
     };
 
-    if (val_str == "true" || val_str == "false") {
+    // Consult the registered CVar's default representation so string/path CVars
+    // (e.g. numeric room codes like Network|systemlink_room = "234567") are
+    // never saved as TOML integers or booleans.
+    bool force_string = false;
+    if (cvar::ConfigVars) {
+        auto it = cvar::ConfigVars->find(key_name);
+        if (it != cvar::ConfigVars->end() && it->second) {
+            const std::string def = it->second->default_value();
+            if (def.size() >= 2 && def.front() == '"' && def.back() == '"') {
+                force_string = true;
+            }
+        }
+    }
+
+    if (force_string) {
+        table->insert_or_assign(key_name, val_str);
+    }
+    else if (val_str == "true" || val_str == "false") {
         table->insert_or_assign(key_name, val_str == "true");
     }
     else if (is_float_number(val_str)) {
@@ -518,6 +535,7 @@ static void j_setup_game_path(JNIEnv* env,jobject self,jobject path ){
 }
 
 static void j_boot(JNIEnv* env,jobject self){
+    ae::reset_boot_config_ready();
     std::thread(ae::main_thr).detach();
 }
 

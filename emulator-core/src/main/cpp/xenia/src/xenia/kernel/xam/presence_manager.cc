@@ -40,7 +40,7 @@ std::u16string PresenceManager::GetPresenceString(const uint64_t xuid) const {
     return {};
   }
 
-  return user->online_presence_desc_;
+  return user->GetPresenceString();
 }
 
 std::unique_ptr<FriendsPresenceObjectJSON> PresenceManager::GetFriendsPresence(
@@ -275,7 +275,7 @@ bool PresenceManager::Unsubscribe(const uint64_t xuid,
 
   std::lock_guard<std::mutex> lock(user->subscriptions_mutex_);
 
-  return user->subscriptions_.erase(xuid);
+  return user->subscriptions_.erase(subscriber_xuid);
 }
 
 bool PresenceManager::IsSubscribed(const uint64_t xuid,
@@ -408,6 +408,9 @@ PresenceSynced PresenceManager::GetPresenceSyncState(uint64_t xuid) const {
   }
 
   const auto live_presences = GetLivePresence(xuid);
+  if (!live_presences) {
+    return {{}, {}, {}};
+  }
   const auto& presence_players = live_presences->PlayersPresence();
 
   if (presence_players.empty()) {

@@ -67,6 +67,7 @@ data class NetplayStatusSnapshot(
     val systemlinkActive: Boolean,
     val p2pActive: Boolean,
     val upnpStatus: String,
+    val configReady: Boolean = true,
 )
 
 object NativeNetworkStatus {
@@ -140,6 +141,7 @@ object NativeNetworkStatus {
                 systemlinkActive = obj.jBool("systemlink_active", false),
                 p2pActive = obj.jBool("p2p_active", false),
                 upnpStatus = natObj?.jStr("upnp_status", "idle").orEmpty(),
+                configReady = obj.jBool("config_ready", true),
             )
         }.getOrNull()
     }

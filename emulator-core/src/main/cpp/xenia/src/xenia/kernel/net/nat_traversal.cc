@@ -73,6 +73,43 @@ std::string EscapeJsonNat(std::string_view in) {
   return out;
 }
 
+// Probes the OS routing table for the default outbound IPv4 address without
+// transmitting any packets (UDP connect + getsockname). Required on Android so
+// miniupnpc sets IP_MULTICAST_IF on multi-table routing stacks.
+std::string DetectDefaultOutboundIpv4() {
+  const punch_socket_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+  if (s == kInvalidPunchSocket) {
+    return {};
+  }
+  sockaddr_in target = {};
+  target.sin_family = AF_INET;
+  target.sin_port = htons(53);
+  inet_pton(AF_INET, "1.1.1.1", &target.sin_addr);
+  std::string out;
+  if (connect(s, reinterpret_cast<const sockaddr*>(&target), sizeof(target)) ==
+      0) {
+    sockaddr_in local = {};
+    socklen_t len = sizeof(local);
+    if (getsockname(s, reinterpret_cast<sockaddr*>(&local), &len) == 0) {
+      char buf[INET_ADDRSTRLEN] = {};
+      if (inet_ntop(AF_INET, &local.sin_addr, buf, sizeof(buf))) {
+        if (std::strcmp(buf, "0.0.0.0") != 0 &&
+            std::strncmp(buf, "127.", 4) != 0) {
+          out = buf;
+        }
+      }
+    }
+  }
+  punch_close_socket(s);
+  return out;
+}
+
+int64_t NowSteadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
 }  // namespace
 
 NatTraversalService& NatTraversalService::Instance() {
@@ -113,9 +150,13 @@ stun::ProbeResult NatTraversalService::ProbeNat(
     last_stun_ = res;
     has_stun_ = true;
   }
-  XELOGI("NAT: STUN probe nat_type={} rtt={}ms v4={} v6={}",
+  XELOGI("NAT: STUN probe nat_type={} rtt={}ms local_v4={} v4={}:{} v4_2={}:{} v6={}",
          stun::NatTypeName(res.nat_type), res.rtt_ms,
+         res.local_v4.empty() ? "-" : res.local_v4,
          res.primary_v4.valid ? res.primary_v4.ip : "-",
+         res.primary_v4.valid ? res.primary_v4.port : 0,
+         res.secondary_v4.valid ? res.secondary_v4.ip : "-",
+         res.secondary_v4.valid ? res.secondary_v4.port : 0,
          res.primary_v6.valid ? res.primary_v6.ip : "-");
   return res;
 }
@@ -129,14 +170,19 @@ std::string NatTraversalService::ProbeNatWithUpnpJson(
     const std::string& primary_server, const std::string& local_v4,
     int timeout_ms, bool check_upnp) {
   const stun::ProbeResult stun_res = ProbeNat(primary_server, timeout_ms);
-  const std::string effective_local_v4 =
+  std::string effective_local_v4 =
       !local_v4.empty() ? local_v4 : stun_res.local_v4;
+  if (effective_local_v4.empty()) {
+    effective_local_v4 = DetectDefaultOutboundIpv4();
+  }
 
   if (check_upnp) {
+    std::lock_guard<std::mutex> dlock(upnp_discover_mutex_);
     const auto st = upnp_.status();
     if (st == IgdStatus::NotSearched || st == IgdStatus::NoIgd ||
         st == IgdStatus::Disconnected) {
-      upnp_.Discover(effective_local_v4, 1500);
+      const bool found = upnp_.Discover(effective_local_v4, 1500);
+      last_upnp_no_igd_ms_ = found ? 0 : NowSteadyMs();
     }
   }
 
@@ -177,10 +223,29 @@ bool NatTraversalService::EnsureUpnpMapping(
   if (!local_v6.empty()) {
     upnp_.SetLocalIpv6(local_v6);
   }
-  if (upnp_.status() == IgdStatus::NotSearched ||
-      upnp_.status() == IgdStatus::NoIgd) {
-    if (!upnp_.Discover(local_v4, 2000)) {
-      return false;
+  {
+    std::lock_guard<std::mutex> dlock(upnp_discover_mutex_);
+    const IgdStatus st = upnp_.status();
+    if (st == IgdStatus::NotSearched || st == IgdStatus::NoIgd) {
+      constexpr int64_t kNoIgdCooldownMs = 60000;
+      const int64_t now_ms = NowSteadyMs();
+      if (st == IgdStatus::NoIgd && last_upnp_no_igd_ms_ != 0 &&
+          (now_ms - last_upnp_no_igd_ms_) < kNoIgdCooldownMs) {
+        return false;
+      }
+      std::string effective_v4 = local_v4;
+      if (effective_v4.empty()) {
+        std::lock_guard<std::mutex> lk(mutex_);
+        effective_v4 = last_stun_.local_v4;
+      }
+      if (effective_v4.empty()) {
+        effective_v4 = DetectDefaultOutboundIpv4();
+      }
+      if (!upnp_.Discover(effective_v4, 2000)) {
+        last_upnp_no_igd_ms_ = NowSteadyMs();
+        return false;
+      }
+      last_upnp_no_igd_ms_ = 0;
     }
   }
   const uint16_t preferred_ext =
@@ -409,6 +474,10 @@ void NatTraversalService::Shutdown() {
     async_cv_.wait(alk, [this]() { return active_async_ops_ == 0; });
   }
   upnp_.Shutdown();
+  {
+    std::lock_guard<std::mutex> dlock(upnp_discover_mutex_);
+    last_upnp_no_igd_ms_ = 0;
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   has_upnp_mapping_ = false;
 }

@@ -70,22 +70,17 @@ class FriendPresenceObjectJSON : public BaseObjectJSON {
 
   const std::u16string& RichPresence() const { return rich_presence_; }
   void RichPresence(const std::u16string& richPresence) {
-    const size_t presence_size =
-        xe::string_util::size_in_bytes(richPresence, false);
-
     rich_presence_ = richPresence;
-    rich_state_presence_size_ = static_cast<uint32_t>(presence_size);
+    rich_state_presence_size_ = static_cast<uint32_t>(
+        std::min<size_t>(richPresence.size(), X_MAX_RICHPRESENCE_SIZE_EXTRA));
   }
 
   const uint32_t RichStatePresenceMaxTruncatedSize() const {
-    const size_t presence_size =
-        xe::string_util::size_in_bytes(rich_presence_, false);
-
-    return std::min<uint32_t>(static_cast<uint32_t>(presence_size),
-                              X_MAX_RICHPRESENCE_SIZE);
+    return static_cast<uint32_t>(
+        std::min<size_t>(rich_presence_.size(), X_MAX_RICHPRESENCE_SIZE - 1));
   }
   const std::u16string RichPresenceMaxTruncated() const {
-    return rich_presence_.substr(0, X_MAX_RICHPRESENCE_SIZE / sizeof(char16_t));
+    return rich_presence_.substr(0, X_MAX_RICHPRESENCE_SIZE - 1);
   }
 
   X_ONLINE_PRESENCE ToOnlineRichPresence() const;

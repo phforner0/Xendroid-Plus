@@ -458,6 +458,21 @@ static void TestAppliesTo() {
   CHECK(StopXAuth() == 0);
 }
 
+// Regression: oversized QoS data in NetDll_XNetQosListen must return WSAEINVAL
+// instead of aborting via assert_always().
+static void TestQosListenRejectsOversizedDataWithoutAbort() {
+  Reset();
+  constexpr uint32_t kXnkid = 0x4000;
+  constexpr uint32_t kQosBuf = 0x4100;
+  std::memset(Guest<uint8_t>(kXnkid), 0xAB, 8);
+  std::memset(Guest<uint8_t>(kQosBuf), 0x11, 512);
+  // Default cfgQosDataLimitDiv4 = 64 -> 256 bytes limit; 512 must return WSAEINVAL.
+  const uint32_t rc = CallExport(
+      "NetDll_XNetQosListen",
+      {2, kXnkid, kQosBuf, 512, 0, xe::kernel::xam::XNET_QOS_LISTEN_SET_DATA});
+  CHECK(rc == X_WSAEINVAL);
+}
+
 int main() {
   TestXHttpStartup();
   TestTokenNeedsXAuth();
@@ -465,6 +480,7 @@ int main() {
   TestOverlappedToken();
   TestFreeToken();
   TestAppliesTo();
+  TestQosListenRejectsOversizedDataWithoutAbort();
   if (failures) {
     std::fprintf(stderr, "v060_xam_net_exports_test: %d failures\n", failures);
     return 1;

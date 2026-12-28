@@ -1023,7 +1023,13 @@ dword_result_t XamUserGetAge_entry(dword_t user_index, lpdword_t age_ptr,
   }
 
   if (result) {
-    result = X_ERROR_FUNCTION_FAILED;
+    if (overlapped_ptr) {
+      kernel_state()->CompleteOverlappedImmediateEx(
+          overlapped_ptr, X_ERROR_FUNCTION_FAILED,
+          X_HRESULT_FROM_WIN32(result), 0);
+      return X_ERROR_IO_PENDING;
+    }
+    return X_ERROR_FUNCTION_FAILED;
   }
 
   auto run = [user_index, age_ptr](uint32_t& extended_error,
@@ -1197,13 +1203,12 @@ dword_result_t XamReadTile_entry(dword_t tile_type, dword_t title_id,
 
     auto result = X_ERROR_SUCCESS;
 
-    if (tile.empty()) {
-      result = X_ERROR_FILE_NOT_FOUND;
-    }
-
+    const uint32_t caller_capacity = *buffer_size_ptr;
     *buffer_size_ptr = static_cast<uint32_t>(tile.size());
 
-    if (output_ptr) {
+    if (tile.empty()) {
+      result = X_ERROR_FILE_NOT_FOUND;
+    } else if (output_ptr && caller_capacity >= tile.size()) {
       memcpy(output_ptr, tile.data(), tile.size());
     } else {
       result = X_ERROR_INSUFFICIENT_BUFFER;
@@ -1887,6 +1892,9 @@ dword_result_t XamUserCreateStatsEnumerator_entry(
   // pointers within the results must remain valid.
   const uint32_t results_address =
       kernel_state()->memory()->SystemHeapAlloc(buffer_size);
+  if (!results_address) {
+    return X_ERROR_NOT_ENOUGH_MEMORY;
+  }
 
   leaderboards->WriteResults(results_address, buffer_size);
 
@@ -1916,27 +1924,38 @@ dword_result_t XamUserGetUserTenure_entry(
     return X_E_NO_SUCH_USER;
   }
 
-  if (const auto setting =
-          kernel_state()->xam_state()->user_tracker()->GetSetting(
-              user_profile, kDashboardID,
-              static_cast<uint32_t>(UserSettingId::XPROFILE_TENURE_LEVEL))) {
-    *tenure_level_ptr = std::get<int32_t>(setting->get_host_data());
+  if (tenure_level_ptr) {
+    if (const auto setting =
+            kernel_state()->xam_state()->user_tracker()->GetSetting(
+                user_profile, kDashboardID,
+                static_cast<uint32_t>(UserSettingId::XPROFILE_TENURE_LEVEL))) {
+      *tenure_level_ptr = std::get<int32_t>(setting->get_host_data());
+    }
   }
 
-  if (const auto setting =
-          kernel_state()->xam_state()->user_tracker()->GetSetting(
-              user_profile, kDashboardID,
-              static_cast<uint32_t>(
-                  UserSettingId::XPROFILE_TENURE_MILESTONE))) {
-    *milestone_ptr = std::get<int32_t>(setting->get_host_data());
+  if (milestone_ptr) {
+    if (const auto setting =
+            kernel_state()->xam_state()->user_tracker()->GetSetting(
+                user_profile, kDashboardID,
+                static_cast<uint32_t>(
+                    UserSettingId::XPROFILE_TENURE_MILESTONE))) {
+      *milestone_ptr = std::get<int32_t>(setting->get_host_data());
+    }
   }
 
-  if (const auto setting =
-          kernel_state()->xam_state()->user_tracker()->GetSetting(
-              user_profile, kDashboardID,
-              static_cast<uint32_t>(
-                  UserSettingId::XPROFILE_TENURE_NEXT_MILESTONE_DATE))) {
-    *milestone_date_ptr = std::get<int64_t>(setting->get_host_data());
+  if (milestone_date_ptr) {
+    if (const auto setting =
+            kernel_state()->xam_state()->user_tracker()->GetSetting(
+                user_profile, kDashboardID,
+                static_cast<uint32_t>(
+                    UserSettingId::XPROFILE_TENURE_NEXT_MILESTONE_DATE))) {
+      *milestone_date_ptr = std::get<int64_t>(setting->get_host_data());
+    }
+  }
+
+  if (overlap_ptr) {
+    kernel_state()->CompleteOverlappedImmediate(overlap_ptr, X_ERROR_SUCCESS);
+    return X_ERROR_IO_PENDING;
   }
 
   return X_ERROR_SUCCESS;
@@ -1946,15 +1965,18 @@ DECLARE_XAM_EXPORT1(XamUserGetUserTenure, kUserProfiles, kImplemented);
 // https://github.com/TeaModz/XeLiveStealth-Full-Source/blob/d4a7439ac6241c4a13e883a6f156623d1c08f6eb/XeLive/Utils.cpp#L416
 dword_result_t XamUserLogon_entry(lpqword_t xuids_ptr, dword_t flags,
                                   pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  const auto host_xuids_ptr =
-      kernel_memory()->TranslateVirtual<xe::be<uint64_t>*>(xuids_ptr);
-
-  const auto xuids = std::vector<xe::be<uint64_t>>(
-      host_xuids_ptr, host_xuids_ptr + XUserMaxUserCount);
-
   if (!xuids_ptr) {
     return X_ERROR_INVALID_PARAMETER;
   }
+
+  const auto host_xuids_ptr =
+      kernel_memory()->TranslateVirtual<xe::be<uint64_t>*>(xuids_ptr);
+  if (!host_xuids_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+
+  const auto xuids = std::vector<xe::be<uint64_t>>(
+      host_xuids_ptr, host_xuids_ptr + XUserMaxUserCount);
 
   auto run = [xuids, flags](uint32_t& extended_error,
                             uint32_t& length) -> X_RESULT {

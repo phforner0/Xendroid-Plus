@@ -61,9 +61,11 @@ object LiveInviteHandoff {
         emuAlive: Boolean = running != null,
     ): InviteHandoff {
         // The core reads System Link's switch and a relay room once, as the game starts: a game opened
-        // without the switch, and any game for a relay room, has to start again.
+        // without the switch, running in Xbox Live mode (2), or for a relay room, has to start again.
         val joinable = SystemLink.normalizeTitleId(running?.titleId)?.takeIf {
-            invite !is SystemLink.JoinInvite.RelayRoom && running?.netplay?.systemlinkActive == true
+            invite !is SystemLink.JoinInvite.RelayRoom &&
+                running?.netplay?.systemlinkActive == true &&
+                running.netplay.networkMode != 2
         }
         val titleId = SystemLink.normalizeTitleId(invite.titleId)
             // An offer without a title is for the match that is open, if there is one.
@@ -105,6 +107,7 @@ object LiveInviteHandoff {
         emuAlive: Boolean,
     ): Boolean {
         if (invite !is SystemLink.JoinInvite.P2pAnswer || !emuAlive) return false
+        if (running?.netplay?.networkMode == 2) return false
         val wanted = SystemLink.normalizeTitleId(invite.titleId) ?: return true
         return SystemLink.normalizeTitleId(running?.titleId) == wanted
     }

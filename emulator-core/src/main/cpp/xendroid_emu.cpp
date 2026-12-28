@@ -524,6 +524,7 @@ bool EmulatorApp::OnInitialize() {
             XELOGI("  {}", line);
         }
     }
+    ae::set_boot_config_ready();
 
     // Android has no UI-thread paint pump that the kUIThreadOnRequest present mode
     // needs, so this must be true regardless of what the (possibly stale/edited)
@@ -1676,6 +1677,23 @@ namespace ae{
             result = emu->patcher()->ImportLivePatch(file_name, toml_content);
         });
         return result;
+    }
+
+    // True once main_thr has finished ParseLaunchArguments + SetupConfig +
+    // LoadGameConfigForFile so Android network loops can safely read cvars
+    // without racing config initialization.
+    std::atomic<bool> boot_config_ready{false};
+
+    void reset_boot_config_ready() {
+        boot_config_ready.store(false, std::memory_order_release);
+    }
+
+    void set_boot_config_ready() {
+        boot_config_ready.store(true, std::memory_order_release);
+    }
+
+    bool is_boot_config_ready() {
+        return boot_config_ready.load(std::memory_order_acquire);
     }
 
     // False with no Xbox Live client to ask.

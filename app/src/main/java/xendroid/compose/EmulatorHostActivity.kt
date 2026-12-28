@@ -200,7 +200,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         /** The extras a relaunch carries over (the game, its discs, what the loading screen shows,
          *  the options of this launch). */
         val RELAUNCH_EXTRAS = listOf(EXTRA_GAME_URI, EXTRA_DISC_LABELS, EXTRA_DISC_PATHS, EXTRA_GAME_NAME, EXTRA_GAME_ART,
-            EXTRA_TITLE_ID, EXTRA_LAUNCH_ARGS, EXTRA_ONCE_ARGS, EXTRA_CHOSEN_ARGS, EXTRA_LAUNCH_TOKEN)
+            EXTRA_TITLE_ID, EXTRA_P2P_INVITE, EXTRA_LAUNCH_ARGS, EXTRA_ONCE_ARGS, EXTRA_CHOSEN_ARGS, EXTRA_LAUNCH_TOKEN)
 
         private const val KC_DPAD_LEFT = 0
         private const val KC_DPAD_UP = 1
@@ -660,6 +660,8 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
     private var workerJob: kotlinx.coroutines.Job? = null
     /** An invite's P2P token that arrived while the game was still starting (main thread). */
     private var pendingInviteSignal: String? = null
+    /** A request to create a P2P host offer that arrived while the game was still starting (main thread). */
+    private var pendingCreateOffer = false
     private var bridgeJob: kotlinx.coroutines.Job? = null
     @Volatile private var workerCoordinator: xendroid.compose.core.P2pWorkerCoordinator? = null
     private var workerToken: String? = null
@@ -1175,9 +1177,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         super.onNewIntent(intent)
         if (intent.action == ACTION_CREATE_P2P_OFFER) {
             val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent.getStringExtra(EXTRA_LAUNCH_TOKEN))
-            if (tokenOk && bootedState.value) {
-                lifecycleScope.launch(Dispatchers.IO) {
-                    createLiveP2pOffer(openOverlay = true)
+            if (tokenOk) {
+                if (bootedState.value) {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        awaitNativeConfigReady()
+                        createLiveP2pOffer(openOverlay = true)
+                    }
+                } else {
+                    pendingCreateOffer = true
                 }
             }
             return
@@ -1186,15 +1193,26 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent.getStringExtra(EXTRA_LAUNCH_TOKEN))
             val signal = intent.getStringExtra(EXTRA_P2P_SIGNAL)?.trim().orEmpty()
             if (tokenOk && signal.isNotEmpty()) {
-                if (bootedState.value) lifecycleScope.launch(Dispatchers.IO) { handleLiveP2pSignal(signal) }
-                else pendingInviteSignal = signal
+                if (bootedState.value) {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        awaitNativeConfigReady()
+                        handleLiveP2pSignal(signal)
+                    }
+                } else {
+                    pendingInviteSignal = signal
+                }
             }
             return
         }
         if (intent.action == xendroid.compose.core.LiveInviteHandoff.ACTION_JOIN_WORKER_ROOM) {
             val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent.getStringExtra(EXTRA_LAUNCH_TOKEN))
             // Still starting: startLiveNetworkLoopsAfterBoot reads the staged room itself.
-            if (tokenOk && bootedState.value) lifecycleScope.launch(Dispatchers.IO) { joinStagedWorker() }
+            if (tokenOk && bootedState.value) {
+                lifecycleScope.launch(Dispatchers.IO) {
+                    awaitNativeConfigReady()
+                    joinStagedWorker()
+                }
+            }
             return
         }
         val requested = FrontendLaunch.resolveForHandOff(this, intent) ?: return
@@ -1359,6 +1377,18 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
     }
 
+    /** Waits until native boot thread finishes SetupConfig() + LoadGameConfigForFile() (up to [timeoutMs]). */
+    private suspend fun awaitNativeConfigReady(timeoutMs: Long = 5_000L) {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (!workerStop.get() && bootedState.value && SystemClock.elapsedRealtime() < deadline) {
+            val status = xendroid.compose.core.NativeNetworkStatus.parseNetplayStatus(
+                runCatching { session.netplayStatusJson() }.getOrNull(),
+            )
+            if (status?.configReady == true) return
+            kotlinx.coroutines.delay(50L)
+        }
+    }
+
     private fun startLiveNetworkLoopsAfterBoot() {
         val launchIntent = intent
         val tokenOk = xendroid.compose.core.LaunchToken.matches(
@@ -1371,8 +1401,10 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
 
         bridgeJob?.cancel()
         bridgeJob = lifecycleScope.launch(Dispatchers.IO) {
+            awaitNativeConfigReady()
             refreshLiveNetworkStatus()
-            if (autoHostOffer) {
+            val queuedOffer = withContext(Dispatchers.Main) { pendingCreateOffer.also { pendingCreateOffer = false } }
+            if (autoHostOffer || queuedOffer) {
                 createLiveP2pOffer(openOverlay = true)
             } else if (bootInvite.startsWith(xendroid.compose.core.SystemLink.P2P_OFFER_PREFIX)) {
                 val answer = liveP2pStatus.value?.lastInvite?.trim().orEmpty()
@@ -1385,6 +1417,11 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                         multiplayerOverlayOpen.value = true
                         Toast.makeText(this@EmulatorHostActivity, msg, Toast.LENGTH_LONG).show()
                     }
+                } else {
+                    // Cold-boot offer arrived before the title invoked XNetStartup/InitP2p:
+                    // accept it directly now so the XDP2A answer is ready immediately; InitP2p()
+                    // will adopt the active Client session when the title opens System Link.
+                    handleLiveP2pSignal(bootInvite)
                 }
             }
 
@@ -1435,16 +1472,40 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             workerJob?.cancel()
             workerJob = lifecycleScope.launch(Dispatchers.IO) {
                 while (!workerStop.get() && bootedState.value) {
-                    coordinator.stepOnce().onSuccess { step ->
+                    val stepRes = coordinator.stepOnce()
+                    var roomClosed = false
+                    stepRes.onSuccess { step ->
                         withContext(Dispatchers.Main) {
+                            // Worker's listPeers excludes self, so total players in room is peers + 1.
                             liveWorkerSummary.value = getString(
                                 R.string.mp_p2p_worker_auto_active,
                                 stagedWorker.room,
-                                step.peers.size,
+                                step.peers.size + 1,
                             )
+                        }
+                    }.onFailure { err ->
+                        val msg = err.message.orEmpty()
+                        if (msg.startsWith("HTTP 404:") || msg.startsWith("HTTP 401:")) {
+                            roomClosed = true
+                            xendroid.compose.core.StagedP2pWorkerStore.clearJoined(applicationContext)
+                            if (xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext)?.token == stagedWorker.token) {
+                                xendroid.compose.core.StagedP2pWorkerStore.clear(applicationContext)
+                            }
+                            withContext(Dispatchers.Main) {
+                                if (workerToken == stagedWorker.token) {
+                                    workerToken = null
+                                    workerCoordinator = null
+                                }
+                                liveWorkerSummary.value = getString(R.string.mp_p2p_worker_closed, stagedWorker.room)
+                            }
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                liveWorkerSummary.value = getString(R.string.mp_p2p_worker_err, msg.ifBlank { "network error" })
+                            }
                         }
                     }
                     refreshLiveNetworkStatus()
+                    if (roomClosed) break
                     kotlinx.coroutines.delay(2500L)
                 }
             }
@@ -2444,9 +2505,14 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
             networkMode = handle.getInt(xendroid.compose.core.SystemLink.LIVE_SECTION, xendroid.compose.core.SystemLink.LIVE_NETWORK_MODE, 0)
             liveUpnp = handle.getBool(xendroid.compose.core.SystemLink.LIVE_SECTION, xendroid.compose.core.SystemLink.LIVE_UPNP, false)
         } finally { handle.closeDiscard() }
+        val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent?.getStringExtra(EXTRA_LAUNCH_TOKEN))
+        val pendingInvite = if (tokenOk) intent?.getStringExtra(EXTRA_P2P_INVITE) else null
+        val hasStagedP2p = !pendingInvite.isNullOrBlank() ||
+            xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext) != null
         val relayParsed = relayRaw?.let { xendroid.compose.core.SystemLink.parseRelayHostPort(it) }
         val roomNorm = roomRaw?.let { xendroid.compose.core.SystemLink.normalizeRoomCode(it) }.orEmpty()
-        val relayActive = enabled && relayParsed != null && roomNorm.isNotEmpty() && (mode == "relay" || mode == "auto")
+        val relayActive = enabled && relayParsed != null && roomNorm.isNotEmpty() &&
+            (mode == "relay" || (mode == "auto" && !hasStagedP2p))
         val needsMulticast = (enabled && mode != "relay") || (enabled && systemlinkUpnp) || (networkMode != 0 && liveUpnp)
         if (needsMulticast) {
             multicastLock = multicastLock ?: xendroid.compose.core.SystemLink.multicastLock(this)?.also { it.acquire() }
@@ -2458,8 +2524,6 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                 else -> mode
             })
         }
-        val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent?.getStringExtra(EXTRA_LAUNCH_TOKEN))
-        val pendingInvite = if (tokenOk) intent?.getStringExtra(EXTRA_P2P_INVITE) else null
         val overVpn = !peers?.trim('"', ' ').isNullOrEmpty()
         buildList {
             addAll(xendroid.compose.core.SystemLink.launchArgs(this@EmulatorHostActivity, overVpn, pendingInvite))
@@ -3271,6 +3335,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         netplayStatus = liveNetplayStatus.value,
                                         generatedInvite = liveGeneratedInvite.value,
                                         workerSummary = liveWorkerSummary.value,
+                                        runningTitleId = runningTitleId(),
                                         busy = multiplayerOverlayBusy.value,
                                         feedbackMessage = multiplayerOverlayFeedback.value?.first,
                                         feedbackIsError = multiplayerOverlayFeedback.value?.second == true,
@@ -3299,6 +3364,7 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                                                 withContext(Dispatchers.Main) { multiplayerOverlayBusy.value = true }
                                                 liveNetworkMutex.withLock {
                                                     runCatching { session.removeP2pPeer("*") }
+                                                    workerCoordinator?.resetTracking()
                                                     refreshLiveNetworkLocked(clearInvite = true)
                                                 }
                                                 withContext(Dispatchers.Main) {

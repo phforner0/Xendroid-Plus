@@ -174,6 +174,9 @@ enum class XLiveMaintenanceAction {
 class XLiveMaintenanceController {
  public:
   static constexpr uint32_t kMaxReconnectBackoffTicks = 16;
+  // Require consecutive failed heartbeats before downgrading Xbox Live to LAN
+  // so single transient mobile/Heroku spikes (>8 s) do not kick players mid-match.
+  static constexpr uint32_t kDowngradeFailureThreshold = 3;
 
   static uint32_t BackoffTicksForFailures(uint32_t failures) {
     if (failures == 0) {
@@ -205,6 +208,7 @@ class XLiveMaintenanceController {
 
     std::lock_guard<std::mutex> lock(mutex_);
     if (heartbeat_ok) {
+      consecutive_heartbeat_failures_ = 0;
       const bool needs_reconnect =
           !in.connected_to_server || in.current_mode != in.desired_mode;
       if (!needs_reconnect) {
@@ -227,7 +231,13 @@ class XLiveMaintenanceController {
     consecutive_reconnect_failures_ = 0;
     skipped_reconnect_ticks_ = 0;
     if (in.connected_to_server && backend_available_) {
-      return XLiveMaintenanceAction::kDowngradeToLan;
+      if (consecutive_heartbeat_failures_ < kDowngradeFailureThreshold) {
+        ++consecutive_heartbeat_failures_;
+      }
+      if (consecutive_heartbeat_failures_ >= kDowngradeFailureThreshold) {
+        consecutive_heartbeat_failures_ = 0;
+        return XLiveMaintenanceAction::kDowngradeToLan;
+      }
     }
     return XLiveMaintenanceAction::kNone;
   }
@@ -236,6 +246,7 @@ class XLiveMaintenanceController {
                              bool now_connected_to_server) {
     std::lock_guard<std::mutex> lock(mutex_);
     backend_available_ = now_connected_to_server;
+    consecutive_heartbeat_failures_ = 0;
     if (switched_to_desired && now_connected_to_server) {
       consecutive_reconnect_failures_ = 0;
       skipped_reconnect_ticks_ = 0;
@@ -250,6 +261,9 @@ class XLiveMaintenanceController {
   void RecordDowngradeResult(bool now_connected_to_server) {
     std::lock_guard<std::mutex> lock(mutex_);
     backend_available_ = now_connected_to_server;
+    consecutive_reconnect_failures_ = 0;
+    skipped_reconnect_ticks_ = 0;
+    consecutive_heartbeat_failures_ = 0;
   }
 
   void Reset() {
@@ -257,6 +271,7 @@ class XLiveMaintenanceController {
     backend_available_ = false;
     consecutive_reconnect_failures_ = 0;
     skipped_reconnect_ticks_ = 0;
+    consecutive_heartbeat_failures_ = 0;
   }
 
   bool IsBackendAvailable() const {
@@ -269,11 +284,17 @@ class XLiveMaintenanceController {
     return consecutive_reconnect_failures_;
   }
 
+  uint32_t ConsecutiveHeartbeatFailures() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return consecutive_heartbeat_failures_;
+  }
+
  private:
   mutable std::mutex mutex_;
   bool backend_available_ = false;
   uint32_t consecutive_reconnect_failures_ = 0;
   uint32_t skipped_reconnect_ticks_ = 0;
+  uint32_t consecutive_heartbeat_failures_ = 0;
 };
 
 }  // namespace net

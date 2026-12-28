@@ -35,6 +35,7 @@ import kotlinx.coroutines.withContext
 import xendroid.compose.EmulatorHostActivity
 import xendroid.compose.R
 import xendroid.compose.core.EmuProcessLink
+import xendroid.compose.core.GameRelaunch
 import xendroid.compose.core.InviteEffects
 import xendroid.compose.core.InviteHandoff
 import xendroid.compose.core.InvitePrimary
@@ -159,6 +160,7 @@ private fun InviteSession(
             withContext(Dispatchers.IO) { applyConfig(invite) }
             val args = if (disablePatches) vm.launchArgs(LaunchOptions(noPatches = true)) else emptyList()
             EmuProcessLink.killStaleEmu(context)
+            GameRelaunch.awaitEmuGone(context)
             // A killed game never cleared its room, and the new one would rejoin it.
             if (invite !is SystemLink.JoinInvite.WorkerRoom) {
                 StagedP2pWorkerStore.load(context)?.let(StagedP2pWorkerStore::leave)

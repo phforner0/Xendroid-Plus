@@ -446,6 +446,43 @@ void TestRoundTripOverTime() {
   }
 }
 
+// Regression: ResetSession / RemovePeer(0) must preserve registered host ports,
+// and SendPacket must skip peers that are not yet Connected.
+void TestResetPreservesPortsAndGatesUnconnectedSend() {
+  P2pManager host, client;
+  Socket game;
+  host.RegisterSocket(game.port());
+
+  // Peer created via CreateHostOffer is not Connected yet: SendPacket must return false.
+  uint32_t pending_vip = 0;
+  const std::string pending_offer =
+      host.CreateHostOffer(kNoStun, kSomeAddress, 0, 100, &pending_vip);
+  CHECK(!pending_offer.empty() && pending_vip != 0);
+  const uint8_t probe[] = {'p', 'r', 'o', 'b', 'e'};
+  CHECK(!host.SendPacket(pending_vip, 1000, game.port(), probe, sizeof(probe),
+                         false));
+
+  // RemovePeer(0) resets session state without wiping registered_host_ports_.
+  CHECK(host.RemovePeer(0));
+  CHECK(!host.IsActive());
+  CHECK(host.registered_host_ports_.count(game.port()) == 1);
+
+  // Subsequent Join + SendPacket still delivers to the already-registered socket.
+  Path path(0ms);
+  const uint32_t address = Join(host, client, path);
+  CHECK(address != 0);
+  const uint8_t payload[] = {'o', 'k'};
+  CHECK(client.SendPacket(p2p::kHostVirtualIp, 2222, game.port(), payload,
+                          sizeof(payload), false));
+  const auto received = game.Receive(5s);
+  p2p::LoopbackPacket packet;
+  CHECK(received && p2p::DecodeLoopbackPacket(received->data(),
+                                              received->size(), &packet));
+  CHECK(packet.src_ipv4 == address && packet.src_port == 2222);
+  CHECK(packet.payload_len == sizeof(payload) &&
+        !std::memcmp(packet.payload, payload, sizeof(payload)));
+}
+
 }  // namespace
 
 int main() {
@@ -458,6 +495,7 @@ int main() {
   TestPingsGoOutOnlyForTheStatus();
   TestPeerOfAVersionBefore();
   TestPongsOfNoPing();
+  TestResetPreservesPortsAndGatesUnconnectedSend();
   if (failures) {
     std::fprintf(stderr, "falhas: %d\n", failures);
     return 1;

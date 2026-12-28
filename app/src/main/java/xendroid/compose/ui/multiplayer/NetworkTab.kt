@@ -78,6 +78,7 @@ internal fun NatCard(
     natResult: NatProbeResult?,
     natError: String?,
     onRunNatProbe: () -> Unit,
+    onSwitchToSystemLink: (() -> Unit)? = null,
 ) {
     XdCard(Modifier.fillMaxWidth(), title = stringResource(R.string.mp_nat_card), icon = XdIcons.bolt) {
         Text(stringResource(R.string.mp_nat_desc), style = XdText.small, color = Xd.colors.fg2)
@@ -94,13 +95,25 @@ internal fun NatCard(
             XdNote(natError, tone = NoteTone.WARN)
         }
         if (natResult != null) {
-            val (summary, tone) = when (natResult.natType.lowercase()) {
+            val natLower = natResult.natType.lowercase()
+            val (summary, tone) = when (natLower) {
                 "open" -> stringResource(R.string.mp_nat_open) to NoteTone.INFO
                 "cone" -> stringResource(R.string.mp_nat_moderate) to NoteTone.INFO
                 "symmetric" -> stringResource(R.string.mp_nat_strict) to NoteTone.WARN
                 else -> stringResource(R.string.mp_nat_blocked) to NoteTone.WARN
             }
             XdNote(summary, tone = tone)
+            if ((natLower == "symmetric" || natLower == "blocked") && onSwitchToSystemLink != null) {
+                XdNote(stringResource(R.string.mp_live_strict_nat_note), tone = NoteTone.WARN)
+                XdButton(
+                    text = stringResource(R.string.mp_switch_to_system_link),
+                    icon = XdIcons.wifi,
+                    kind = XdButtonKind.SECONDARY,
+                    size = XdButtonSize.SM,
+                    modifier = TouchTarget,
+                    onClick = onSwitchToSystemLink,
+                )
+            }
             val ipv6Text = if (natResult.ipv6Reachable) {
                 stringResource(R.string.mp_nat_ipv6_ok, natResult.mappedV6.ifBlank { natResult.localV6 })
             } else {

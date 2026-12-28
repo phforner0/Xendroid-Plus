@@ -471,6 +471,142 @@ class MultiplayerP2pTest {
         }
     }
 
+    @Test fun parseJoinInputHandlesMultilineShareFormatInviteAndIpv6Relay() {
+        val sharedOffer = "XDP2O:abc123\n\nxendroid://join?v=2&t=o&d=abc123&tid=4D5308AB"
+        assertEquals(
+            SystemLink.JoinInvite.P2pOffer("XDP2O:abc123", "4D5308AB"),
+            SystemLink.parseJoinInput(sharedOffer),
+        )
+        val formattedRelay = SystemLink.formatInvite("relay.example.com:36000", "ab12cd")
+        assertEquals(
+            SystemLink.JoinInvite.RelayRoom("relay.example.com:36000", "AB12CD", null),
+            SystemLink.parseJoinInput(formattedRelay),
+        )
+        assertEquals("2001:db8::1" to 36000, SystemLink.parseRelayHostPort("[2001:db8::1]:36000"))
+        assertFalse(SystemLink.isValidP2pToken("XDP2O:abc\nxyz"))
+        assertFalse(SystemLink.isValidP2pToken("XDP2O:abc def"))
+    }
+
+    @Test fun workerCoordinatorDoesNotAdvanceSinceSeqWhenSignalFailsAndResetsCleanly() = runTest {
+        LocalHttpServer { req ->
+            when {
+                req.path.startsWith("/v1/rooms/XY99ZZ/poll") ->
+                    200 to """{"seq":5,"peers":[],"signals":[{"seq":5,"from":"peer-host","to":"peer-client","kind":"offer","sdp":"XDP2O:validToken123"}]}"""
+                req.path == "/v1/rooms/XY99ZZ/signal" ->
+                    204 to ""
+                else -> 404 to "{}"
+            }
+        }.use { srv ->
+            var acceptAttempts = 0
+            val coord = P2pWorkerCoordinator(
+                client = P2pSignalingClient(),
+                baseUrl = srv.baseUrl,
+                room = "XY99ZZ",
+                myPeerId = "peer-client",
+                token = "tok-client",
+                isHost = false,
+                createOffer = { null },
+                acceptOffer = {
+                    acceptAttempts++
+                    if (acceptAttempts == 1) null else "XDP2A:reply456"
+                },
+                applyAnswer = { false },
+            )
+
+            // First tick: acceptOffer fails (boot race) -> sinceSeq must remain 0.
+            val first = coord.stepOnce().getOrThrow()
+            assertEquals(0, first.answersSent)
+            assertEquals(0L, coord.sinceSeq)
+
+            // Second tick: retries offer seq=5 and succeeds -> sinceSeq advances to 5.
+            val second = coord.stepOnce().getOrThrow()
+            assertEquals(1, second.answersSent)
+            assertEquals(5L, coord.sinceSeq)
+
+            // Reset tracking clears sinceSeq back to 0.
+            coord.resetTracking()
+            assertEquals(0L, coord.sinceSeq)
+
+            // Concurrent resetTracking() during an in-flight stepOnce() must not overwrite sinceSeq.
+            var resetInjected = false
+            lateinit var raceCoord: P2pWorkerCoordinator
+            raceCoord = P2pWorkerCoordinator(
+                client = P2pSignalingClient(),
+                baseUrl = srv.baseUrl,
+                room = "XY99ZZ",
+                myPeerId = "peer-client",
+                token = "tok-client",
+                isHost = false,
+                createOffer = { null },
+                acceptOffer = {
+                    if (!resetInjected) {
+                        resetInjected = true
+                        raceCoord.resetTracking()
+                    }
+                    "XDP2A:replyAfterReset"
+                },
+                applyAnswer = { false },
+            )
+            raceCoord.stepOnce().getOrThrow()
+            assertEquals(0L, raceCoord.sinceSeq)
+            val afterReset = raceCoord.stepOnce().getOrThrow()
+            assertEquals(1, afterReset.answersSent)
+            assertEquals(5L, raceCoord.sinceSeq)
+        }
+    }
+
+    @Test fun desyncGuardAvoidsFalsePositivesAndRespectsApplyPatches() {
+        val patches = listOf(
+            PatchFile(
+                fileName = "454108D4.patch.toml",
+                titleName = "Left 4 Dead",
+                titleId = "454108D4",
+                hashes = emptyList(),
+                variantLabel = "Default",
+                entries = listOf(
+                    PatchEntry(0, "Fix install-to-cache queue race", "A push unlocks the queue", null, isEnabled = true),
+                    PatchEntry(1, "Improve Loading Speed", "Faster disk reads", null, isEnabled = true),
+                    PatchEntry(2, "God Mode", "Invincible player", null, isEnabled = true),
+                ),
+            )
+        )
+        val report = MultiplayerDesyncGuard.evaluate(
+            titleId = "454108D4",
+            mediaId = null,
+            patchFiles = patches,
+            activePluginCount = 0,
+            allowPlugins = false,
+            installedTuVersions = emptyList(),
+            applyTitleUpdate = true,
+            allowIncompatibleTu = true,
+            applyPatches = true,
+        )
+        assertEquals(listOf("God Mode"), report.flaggedPatches)
+
+        val disabled = MultiplayerDesyncGuard.evaluate(
+            titleId = "454108D4",
+            mediaId = null,
+            patchFiles = patches,
+            activePluginCount = 0,
+            allowPlugins = false,
+            installedTuVersions = emptyList(),
+            applyTitleUpdate = true,
+            allowIncompatibleTu = true,
+            applyPatches = false,
+        )
+        assertTrue(disabled.flaggedPatches.isEmpty())
+        assertTrue(disabled.isReady)
+    }
+
+    @Test fun nativeNetworkStatusParsesConfigReadyFlag() {
+        val booting = NativeNetworkStatus.parseNetplayStatus("""{"network_enabled":false,"config_ready":false}""")
+        assertNotNull(booting)
+        assertFalse(booting!!.configReady)
+        val ready = NativeNetworkStatus.parseNetplayStatus("""{"network_enabled":true,"config_ready":true}""")
+        assertNotNull(ready)
+        assertTrue(ready!!.configReady)
+    }
+
     private class LocalHttpServer(private val handler: (Req) -> Pair<Int, String>) : AutoCloseable {
         data class Req(val method: String, val path: String, val headers: Map<String, String>, val body: String)
 

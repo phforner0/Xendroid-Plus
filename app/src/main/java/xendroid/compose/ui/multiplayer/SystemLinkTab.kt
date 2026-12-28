@@ -169,9 +169,6 @@ internal fun ManualCode(
     previewError: String?,
     onGenerateOffer: () -> Unit,
     onGeneratePreviewOffer: () -> Unit,
-    onCopyCode: (String) -> Unit,
-    onCopyDeepLink: (String) -> Unit,
-    onShareToken: (String) -> Unit,
 ) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -210,7 +207,9 @@ internal fun ManualCode(
         XdNote(previewError, tone = NoteTone.WARN)
     }
     if (!previewOffer.isNullOrBlank()) {
-        XdNote(stringResource(R.string.mp_p2p_preview_note), tone = NoteTone.INFO)
+        // Preview offers shut down their temporary ICE agent immediately after generation, so
+        // show the diagnostic output without Copy/Share buttons that would hand friends a dead code.
+        XdNote(stringResource(R.string.mp_p2p_preview_note), tone = NoteTone.WARN)
         Text(
             text = previewOffer,
             style = XdText.monoSm,
@@ -218,35 +217,6 @@ internal fun ManualCode(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            XdButton(
-                text = stringResource(R.string.mp_p2p_copy_code),
-                icon = XdIcons.copy,
-                kind = XdButtonKind.SECONDARY,
-                size = XdButtonSize.SM,
-                modifier = TouchTarget,
-                onClick = { onCopyCode(previewOffer) },
-            )
-            XdButton(
-                text = stringResource(R.string.mp_p2p_copy_link),
-                icon = XdIcons.link,
-                kind = XdButtonKind.SECONDARY,
-                size = XdButtonSize.SM,
-                modifier = TouchTarget,
-                onClick = { onCopyDeepLink(previewOffer) },
-            )
-            XdButton(
-                text = stringResource(R.string.mp_p2p_share_code),
-                icon = XdIcons.share,
-                kind = XdButtonKind.GHOST,
-                size = XdButtonSize.SM,
-                modifier = TouchTarget,
-                onClick = { onShareToken(previewOffer) },
-            )
-        }
     }
 }
 

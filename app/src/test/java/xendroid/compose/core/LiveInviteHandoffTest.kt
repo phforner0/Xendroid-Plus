@@ -222,4 +222,17 @@ class LiveInviteHandoffTest {
         assertEquals(false to emptyList<String>(), perform(InviteHandoff.ChooseGame, room(null)))
         assertEquals(false to emptyList<String>(), perform(InviteHandoff.NotInLibrary("4D5307E6"), room()))
     }
+
+    @Test fun xboxLiveRunningSessionCannotBeJoinedInPlaceBySystemLinkInvite() {
+        val liveRunning = LiveP2pBridgeStore.Snapshot(
+            pid = 42, updatedAtMs = 0L, p2p = null,
+            netplay = NativeNetworkStatus.parseNetplayStatus(
+                """{"network_enabled":true,"network_mode":2,"systemlink_active":true}""",
+            ),
+            lastInvite = "", workerRoom = "", workerStatus = "", titleId = "4D5307E6",
+        )
+        assertEquals(InviteHandoff.Launch(halo, true), LiveInviteHandoff.resolve(room(), library, liveRunning))
+        assertEquals(InviteHandoff.Launch(halo, true), LiveInviteHandoff.resolve(offer(), library, liveRunning))
+        assertFalse(LiveInviteHandoff.forwardsSilently(answer("4D5307E6"), liveRunning, emuAlive = true))
+    }
 }

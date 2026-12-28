@@ -81,10 +81,22 @@ bool IsRfc1918OrLoopback(uint32_t ipv4_host) {
          (ipv4_host >> 16) == 0xC0A8u;
 }
 
+// True only when System Link is enabled AND Xbox Live mode is not active.
+// Prevents System Link (P2P/Relay/Heard) from hijacking or poisoning Xbox Live
+// UDP traffic when both config flags happen to be enabled simultaneously.
+bool IsSystemLinkActiveMode() {
+  return systemlink::Enabled() &&
+         XLiveAPI::GetCurrentNetworkMode() != NETWORK_MODE::XBOXLIVE;
+}
+
 // The host's address for a socket bound to any.
 in_addr HostAnyAddress() {
-  // The datagrams of P2P and the relay may come from another interface.
-  if (!systemlink::P2pActive() && !systemlink::RelayActive()) {
+  // Never bind to a specific unicast interface when System Link is enabled:
+  // on Linux/Android, a unicast-bound UDP socket drops both LAN broadcasts
+  // (255.255.255.255 / subnet broadcast) and P2P loopback injections from
+  // 127.0.0.1 if P2P activates after Bind().
+  if (!IsSystemLinkActiveMode() && !systemlink::P2pActive() &&
+      !systemlink::RelayActive()) {
     if (const std::optional<in_addr> interface_addr =
             GetBoundInterfaceAddress()) {
       return *interface_addr;
@@ -521,11 +533,12 @@ int XSocket::Connect(const XSOCKADDR_IN* name, int name_len) {
   const uint16_t dst_guest_port = sa_in.address_port.get();
 
   if (type_ == X_SOCK_DGRAM) {
-    if (systemlink::P2pShouldWrap(dst_ip_host) ||
-        systemlink::RelayShouldWrap(dst_ip_host)) {
+    if (IsSystemLinkActiveMode() &&
+        (systemlink::P2pShouldWrap(dst_ip_host) ||
+         systemlink::RelayShouldWrap(dst_ip_host))) {
       return HoldDatagramPeer(*name);
     }
-    if (systemlink::IsConsole(dst_ip_host)) {
+    if (IsSystemLinkActiveMode() && systemlink::IsConsole(dst_ip_host)) {
       sa_in.address_port = systemlink::HostPort(dst_guest_port);
     } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
       const net::XboxLiveSendPlan plan = ResolveXboxLiveUdpSendPlan(
@@ -548,7 +561,7 @@ int XSocket::Connect(const XSOCKADDR_IN* name, int name_len) {
   } else {
     // Stream sockets (HTTP/XHTTP on TCP 80/443 or LAN/Live) must only use
     // explicit server port mappings and never shift privileged TCP ports.
-    if (systemlink::IsConsole(dst_ip_host)) {
+    if (IsSystemLinkActiveMode() && systemlink::IsConsole(dst_ip_host)) {
       sa_in.address_port = systemlink::HostPort(dst_guest_port);
     } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
                kernel_state() && kernel_state()->GetXboxLiveAPI()) {
@@ -714,7 +727,8 @@ int XSocket::Bind(const XSOCKADDR_IN* name, int name_len) {
 
   const uint32_t requested_ip_host = ntohl(name->address_ip.s_addr);
   const uint32_t rewritten_ip_host =
-      systemlink::RewriteBindAddress(requested_ip_host);
+      IsSystemLinkActiveMode() ? systemlink::RewriteBindAddress(requested_ip_host)
+                               : requested_ip_host;
   sa_in.address_ip.s_addr = htonl(rewritten_ip_host);
 
   if (rewritten_ip_host == 0) {
@@ -735,14 +749,16 @@ int XSocket::Bind(const XSOCKADDR_IN* name, int name_len) {
                               : systemlink::GuestPort(host_bound_port_);
   bound_ = true;
 
-  if (type_ == X_SOCK_DGRAM && host_bound_port_ != 0) {
+  if (type_ == X_SOCK_DGRAM && host_bound_port_ != 0 &&
+      IsSystemLinkActiveMode()) {
     systemlink::P2pRegisterSocket(host_bound_port_);
     if (systemlink::RelayActive() && IsValidNativeSocket(native_handle())) {
-      systemlink::RelayRegisterSocket(native_handle(), host_bound_port_);
+      systemlink::RelayRegisterSocket(native_handle(), bound_port_);
     }
   }
 
-  if ((cvars::upnp || systemlink::UpnpEnabled()) && host_bound_port_ != 0) {
+  if ((cvars::upnp || (IsSystemLinkActiveMode() && systemlink::UpnpEnabled())) &&
+      host_bound_port_ != 0) {
     const uint16_t bind_port = host_bound_port_;
     const std::string proto = GetUPnPProtocol();
     const auto mapping_specs = net::ComputeUpnpMappingPlan(
@@ -787,10 +803,11 @@ void XSocket::BindImplicitly() {
     host_bound_port_ = transport_->GetBoundPort();
     bound_port_ = systemlink::GuestPort(host_bound_port_);
     bound_ = true;
-    if (type_ == X_SOCK_DGRAM && host_bound_port_ != 0) {
+    if (type_ == X_SOCK_DGRAM && host_bound_port_ != 0 &&
+        IsSystemLinkActiveMode()) {
       systemlink::P2pRegisterSocket(host_bound_port_);
       if (systemlink::RelayActive() && IsValidNativeSocket(native_handle())) {
-        systemlink::RelayRegisterSocket(native_handle(), host_bound_port_);
+        systemlink::RelayRegisterSocket(native_handle(), bound_port_);
       }
     }
   }
@@ -960,8 +977,10 @@ bool XSocket::ProcessReceivedDatagram(uint8_t* buf, uint32_t buf_len,
     }
   }
 
+  const bool sl_mode = IsSystemLinkActiveMode();
+
   // Unwrap XDR1 relay packets.
-  if (systemlink::RelayActive() &&
+  if (sl_mode && systemlink::RelayActive() &&
       systemlink::relay::HasMagic(buf, recv_len)) {
     if (recv_len >= 5 && buf[4] == systemlink::relay::kMsgJoinAck) {
       *out_drop = true;
@@ -977,26 +996,24 @@ bool XSocket::ProcessReceivedDatagram(uint8_t* buf, uint32_t buf_len,
       std::memmove(buf, pkt.payload, copy_len);
     }
     *bytes_io = static_cast<int>(copy_len);
-    const uint16_t guest_port =
-        systemlink::IsConsole(pkt.src_ipv4)
-            ? systemlink::GuestPort(pkt.src_port)
-            : pkt.src_port;
+    // XDR1 carries guest ports directly in the header, so do not reverse-shift
+    // using the local device's systemlink_port_offset (which would corrupt
+    // remote ephemeral ports >= 10000 or mismatched offsets).
     auto* mut_sin = reinterpret_cast<sockaddr_in*>(from_sa);
     mut_sin->sin_family = AF_INET;
     mut_sin->sin_addr.s_addr = htonl(pkt.src_ipv4);
-    mut_sin->sin_port = htons(guest_port);
+    mut_sin->sin_port = htons(pkt.src_port);
     systemlink::Heard(pkt.src_ipv4);
-    if (systemlink::Enabled()) {
-      systemlink::Trace(false, pkt.src_ipv4, pkt.src_port, bound_port_, buf,
-                        copy_len);
-    }
+    systemlink::Trace(false, pkt.src_ipv4, pkt.src_port, bound_port_, buf,
+                      copy_len);
     return true;
   }
 
   // Learn peer port even from UDP hole-punch keepalives ("XDPN") before drop.
   if (recv_len == 4 && buf[0] == 'X' && buf[1] == 'D' && buf[2] == 'P' &&
       buf[3] == 'N') {
-    if ((!systemlink::IsConsole(sender_ip) || IsHeldLivePeer(sender_ip)) &&
+    if ((!sl_mode || !systemlink::IsConsole(sender_ip) ||
+         IsHeldLivePeer(sender_ip)) &&
         XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
         sender_ip != 0 && sender_port != 0) {
       RecordAndTranslateXboxLiveInboundPort(sender_ip, sender_port);
@@ -1010,13 +1027,14 @@ bool XSocket::ProcessReceivedDatagram(uint8_t* buf, uint32_t buf_len,
     return true;
   }
 
-  systemlink::Heard(sender_ip);
-  if (systemlink::Enabled()) {
+  if (sl_mode) {
+    systemlink::Heard(sender_ip);
     systemlink::Trace(false, sender_ip, sender_port, host_bound_port_, buf,
                       recv_len);
   }
 
-  if (systemlink::IsConsole(sender_ip) && !IsHeldLivePeer(sender_ip)) {
+  if (sl_mode && systemlink::IsConsole(sender_ip) &&
+      !IsHeldLivePeer(sender_ip)) {
     reinterpret_cast<sockaddr_in*>(from_sa)->sin_port =
         htons(systemlink::GuestPort(sender_port));
   } else if (XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE &&
@@ -1197,13 +1215,15 @@ bool XSocket::TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
   const uint32_t dst_ip_host = ntohl(to.address_ip.s_addr);
   const uint16_t dst_guest_port = to.address_port.get();
 
+  const bool sl_mode = IsSystemLinkActiveMode();
   const bool broadcast =
-      systemlink::Enabled() && systemlink::IsBroadcast(dst_ip_host);
+      sl_mode && systemlink::IsBroadcast(dst_ip_host);
   *out_is_broadcast = broadcast;
 
   uint16_t dst_host_port = dst_guest_port;
   uint16_t mirror_port = 0;
-  if (systemlink::IsConsole(dst_ip_host) && !IsHeldLivePeer(dst_ip_host)) {
+  if (sl_mode && systemlink::IsConsole(dst_ip_host) &&
+      !IsHeldLivePeer(dst_ip_host)) {
     dst_host_port = systemlink::HostPort(dst_guest_port);
   } else if (!broadcast &&
              XLiveAPI::GetCurrentNetworkMode() == NETWORK_MODE::XBOXLIVE) {
@@ -1215,7 +1235,8 @@ bool XSocket::TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
     }
   }
 
-  if (type_ == X_SOCK_DGRAM && systemlink::P2pShouldWrap(dst_ip_host)) {
+  if (sl_mode && type_ == X_SOCK_DGRAM &&
+      systemlink::P2pShouldWrap(dst_ip_host)) {
     if (buf_len > systemlink::p2p::kMaxPayload) {
       XWSASetLastError(X_WSA_ERROR::X_WSAEMSGSIZE);
       *out_bytes_or_err = X_SOCKET_ERROR;
@@ -1249,13 +1270,14 @@ bool XSocket::TrySendRoutedUdp(const uint8_t* buf, uint32_t buf_len,
     return true;
   }
 
-  if (type_ == X_SOCK_DGRAM && systemlink::RelayShouldWrap(dst_ip_host)) {
+  if (sl_mode && type_ == X_SOCK_DGRAM &&
+      systemlink::RelayShouldWrap(dst_ip_host)) {
     if (!host_bound_port_ && BindToAnyPort() < 0) {
       *out_bytes_or_err = X_SOCKET_ERROR;
       return true;
     }
     const std::vector<uint8_t> wrapped = systemlink::relay::EncodeData(
-        systemlink::RelayRoom(), dst_ip_host, host_bound_port_, dst_host_port,
+        systemlink::RelayRoom(), dst_ip_host, bound_port_, dst_guest_port,
         buf, buf_len);
     if (wrapped.empty()) {
       XWSASetLastError(X_WSA_ERROR::X_WSAEMSGSIZE);
@@ -1608,10 +1630,23 @@ int XSocket::PollWSARecvFrom(bool wait, WSARecvFromData receive_async_data) {
   ScopedSocketIoTask io_task_guard;
   std::unique_lock<std::mutex> lock;
 
+  uint32_t total_cap = 0;
+  for (uint32_t i = 0; i < receive_async_data.num_buffers; ++i) {
+    total_cap += receive_async_data.buffers[i].len;
+  }
+
+  const bool scatter_gather = receive_async_data.num_buffers > 1;
+  std::vector<uint8_t> staging;
   HostBuffer recv_buffer = {};
-  recv_buffer.data = kernel_state()->memory()->TranslateVirtual<char*>(
-      receive_async_data.buffers->buf_ptr);
-  recv_buffer.len = receive_async_data.buffers->len;
+  if (scatter_gather) {
+    staging.resize(total_cap);
+    recv_buffer.data = reinterpret_cast<char*>(staging.data());
+    recv_buffer.len = total_cap;
+  } else {
+    recv_buffer.data = kernel_state()->memory()->TranslateVirtual<char*>(
+        receive_async_data.buffers[0].buf_ptr);
+    recv_buffer.len = receive_async_data.buffers[0].len;
+  }
 
   sockaddr saddr = {};
   int from_len = 0;
@@ -1679,6 +1714,25 @@ int XSocket::PollWSARecvFrom(bool wait, WSARecvFromData receive_async_data) {
     }
   }
 
+  if (scatter_gather && (result == X_ERROR_SUCCESS || truncated)) {
+    uint32_t remaining = truncated ? total_cap : bytes_received;
+    uint32_t offset = 0;
+    for (uint32_t i = 0; i < receive_async_data.num_buffers && remaining > 0;
+         ++i) {
+      const uint32_t chunk =
+          std::min<uint32_t>(remaining, receive_async_data.buffers[i].len);
+      if (chunk > 0) {
+        char* dst = kernel_state()->memory()->TranslateVirtual<char*>(
+            receive_async_data.buffers[i].buf_ptr);
+        if (dst) {
+          std::memcpy(dst, staging.data() + offset, chunk);
+        }
+        offset += chunk;
+        remaining -= chunk;
+      }
+    }
+  }
+
   const bool pending = XWSAGetLastError() == X_WSA_ERROR::X_WSA_IO_PENDING ||
                        XWSAGetLastError() == X_WSA_ERROR::X_WSAEWOULDBLOCK;
 
@@ -1699,8 +1753,7 @@ int XSocket::PollWSARecvFrom(bool wait, WSARecvFromData receive_async_data) {
     }
 
     if (truncated) {
-      receive_async_data.overlapped->internal_high =
-          receive_async_data.buffers->len;
+      receive_async_data.overlapped->internal_high = total_cap;
     }
   }
 
@@ -1783,8 +1836,10 @@ int XSocket::WSARecvFrom(XWSABUF* buffers, uint32_t num_buffers,
 
   WSARecvFromData receive_async_data = {};
 
-  receive_async_data.buffers = std::make_shared<XWSABUF>();
-  std::memcpy(receive_async_data.buffers.get(), buffers, sizeof(XWSABUF));
+  receive_async_data.buffers =
+      std::shared_ptr<XWSABUF[]>(new XWSABUF[num_buffers]);
+  std::memcpy(receive_async_data.buffers.get(), buffers,
+              sizeof(XWSABUF) * num_buffers);
 
   receive_async_data.num_buffers = num_buffers;
   receive_async_data.flags = flags_ptr;

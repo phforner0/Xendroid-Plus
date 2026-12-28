@@ -332,10 +332,24 @@ void TestMaintenanceLateBootSuccessDetectsSubsequentDrop() {
   assert(ctrl.IsBackendAvailable());
   assert(heartbeat_calls == 1);
 
-  // Subsequent drop on heartbeat tick must detect outage and downgrade to LAN.
+  // Single or double transient heartbeat failures must NOT kick Live mid-match;
+  // a healthy tick resets the debounce counter, and 3 consecutive failures
+  // trigger kDowngradeToLan.
+  assert(ctrl.Step(s1, probe_false) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.ConsecutiveHeartbeatFailures() == 1);
+  assert(ctrl.Step(s1, probe_false) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.ConsecutiveHeartbeatFailures() == 2);
+  // Transient recovery resets debounce counter back to 0.
+  assert(ctrl.Step(s1, probe_true) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.ConsecutiveHeartbeatFailures() == 0);
+
+  // Three consecutive drops on heartbeat tick detect genuine outage -> LAN.
+  assert(ctrl.Step(s1, probe_false) == XLiveMaintenanceAction::kNone);
+  assert(ctrl.Step(s1, probe_false) == XLiveMaintenanceAction::kNone);
   assert(ctrl.Step(s1, probe_false) == XLiveMaintenanceAction::kDowngradeToLan);
   ctrl.RecordDowngradeResult(false);
   assert(!ctrl.IsBackendAvailable());
+  assert(ctrl.ConsecutiveHeartbeatFailures() == 0);
 
   // Heartbeat recovers -> reconnects back to XBOXLIVE (mode 2).
   XLiveMaintenanceStepInput s2{};
@@ -371,9 +385,9 @@ void TestMaintenanceImmediateDropAfterSlowInitWithoutNonHeartbeatTick() {
   assert(!ctrl.IsBackendAvailable());
 
   // Init completes right before t=10s (no intermediate non-heartbeat tick), and
-  // the very first post-init tick is already a failing heartbeat_tick.
-  // Because connected_to_server is true, Step() must promote backend_available_
-  // and immediately emit kDowngradeToLan.
+  // subsequent ticks fail. Step() promotes backend_available_ on the first tick
+  // and emits kDowngradeToLan once kDowngradeFailureThreshold consecutive
+  // heartbeats fail.
   XLiveMaintenanceStepInput drop{};
   drop.network_enabled = true;
   drop.init_pending = false;
@@ -381,6 +395,11 @@ void TestMaintenanceImmediateDropAfterSlowInitWithoutNonHeartbeatTick() {
   drop.current_mode = 2;
   drop.connected_to_server = true;
   drop.heartbeat_tick = true;
+  assert(ctrl.Step(drop, []() { return false; }) ==
+         XLiveMaintenanceAction::kNone);
+  assert(ctrl.IsBackendAvailable());
+  assert(ctrl.Step(drop, []() { return false; }) ==
+         XLiveMaintenanceAction::kNone);
   assert(ctrl.Step(drop, []() { return false; }) ==
          XLiveMaintenanceAction::kDowngradeToLan);
 }

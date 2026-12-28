@@ -68,8 +68,8 @@ X_RESULT XSession::CreateSession(uint32_t user_index, uint8_t public_slots,
     return X_ERROR_INVALID_PARAMETER;
   }
 
-  // ARBITRATION requires stats and peer network flags to be set.
-  if (flags & ARBITRATION && !(flags & STATS || flags & PEER_NETWORK)) {
+  // ARBITRATION requires both stats and peer network flags to be set.
+  if ((flags & ARBITRATION) && (!(flags & STATS) || !(flags & PEER_NETWORK))) {
     return X_ERROR_INVALID_PARAMETER;
   }
 
@@ -187,8 +187,11 @@ X_RESULT XSession::CreateHostSession(XSESSION_INFO* session_info,
 
     std::random_device rd;
     std::uniform_int_distribution<uint64_t> dist(0, -1);
-    *nonce_ptr = dist(rd);
-    local_details_.Nonce = *nonce_ptr;
+    const uint64_t nonce_val = dist(rd);
+    if (nonce_ptr) {
+      *nonce_ptr = nonce_val;
+    }
+    local_details_.Nonce = nonce_val;
   }
 
   if (!cvars::upnp) {
@@ -227,7 +230,12 @@ X_RESULT XSession::CreateHostSession(XSESSION_INFO* session_info,
     NotifySessionCreationWarning(user_index);
 
     const auto xbox_live_api = kernel_state()->GetXboxLiveAPI();
-    xbox_live_api->XSessionCreate(session_id_, &session_data);
+    if (!xbox_live_api ||
+        !xbox_live_api->XSessionCreate(session_id_, &session_data)) {
+      XELOGE("CreateHostSession: backend XSessionCreate failed for {:016X}",
+             session_id_);
+      return X_E_FAIL;
+    }
     const uint64_t created_session_id = session_id_;
     const uint64_t owner_xuid = owner_xuid_;
     kernel_state()->Dispatch([xbox_live_api, created_session_id, owner_xuid]() {
@@ -388,7 +396,7 @@ X_RESULT XSession::JoinSession(XGI_SESSION_MANAGE* data) {
 
       if (local_members_.contains(xuid_online) ||
           remote_members_.contains(xuid_online)) {
-        return X_ERROR_SUCCESS;
+        continue;
       }
 
       member_xuid = xuid_online;
@@ -429,7 +437,7 @@ X_RESULT XSession::JoinSession(XGI_SESSION_MANAGE* data) {
 
       if (remote_members_.contains(member_xuid) ||
           local_members_.contains(member_xuid)) {
-        return X_ERROR_SUCCESS;
+        continue;
       }
 
       if (is_local_member) {
@@ -556,7 +564,7 @@ X_RESULT XSession::LeaveSession(XGI_SESSION_MANAGE* data) {
       assert_true(IsValidXUID(member_xuid));
 
       if (!local_members_.contains(member_xuid)) {
-        return X_ERROR_SUCCESS;
+        continue;
       }
 
       member = &local_members_[member_xuid];
@@ -570,35 +578,38 @@ X_RESULT XSession::LeaveSession(XGI_SESSION_MANAGE* data) {
       } else if (remote_members_.contains(member_xuid)) {
         member = &remote_members_[member_xuid];
       } else {
-        return X_ERROR_SUCCESS;
+        continue;
       }
     }
 
-    if (member->IsPrivate()) {
-      // Removing a private member when already at max available slots
-      if (local_details_.AvailablePrivateSlots ==
-          local_details_.MaxPrivateSlots) {
-        XELOGW("LeaveSession: AvailablePrivateSlots already at MaxPrivateSlots");
-      }
-
-      local_details_.AvailablePrivateSlots =
-          std::min<int32_t>(local_details_.MaxPrivateSlots,
-                            local_details_.AvailablePrivateSlots + 1);
-    } else {
-      // Removing a public member when already at max available slots
-      if (local_details_.AvailablePublicSlots ==
-          local_details_.MaxPublicSlots) {
-        XELOGW("LeaveSession: AvailablePublicSlots already at MaxPublicSlots");
-      }
-
-      local_details_.AvailablePublicSlots =
-          std::min<int32_t>(local_details_.MaxPublicSlots,
-                            local_details_.AvailablePublicSlots + 1);
-    }
-
-    // Keep arbitrated session members for stats reporting
+    // Keep arbitrated session members as zombies for stats reporting without
+    // freeing slots prematurely (otherwise GetMembersCount() invariant breaks).
     if (is_arbitrated) {
       member->SetZombie();
+    } else {
+      if (member->IsPrivate()) {
+        // Removing a private member when already at max available slots
+        if (local_details_.AvailablePrivateSlots ==
+            local_details_.MaxPrivateSlots) {
+          XELOGW(
+              "LeaveSession: AvailablePrivateSlots already at MaxPrivateSlots");
+        }
+
+        local_details_.AvailablePrivateSlots =
+            std::min<int32_t>(local_details_.MaxPrivateSlots,
+                              local_details_.AvailablePrivateSlots + 1);
+      } else {
+        // Removing a public member when already at max available slots
+        if (local_details_.AvailablePublicSlots ==
+            local_details_.MaxPublicSlots) {
+          XELOGW(
+              "LeaveSession: AvailablePublicSlots already at MaxPublicSlots");
+        }
+
+        local_details_.AvailablePublicSlots =
+            std::min<int32_t>(local_details_.MaxPublicSlots,
+                              local_details_.AvailablePublicSlots + 1);
+      }
     }
 
     if (!member->IsZombie()) {
@@ -757,9 +768,11 @@ X_RESULT XSession::GetSessionDetails(XGI_SESSION_DETAILS* data) {
 
   *local_details_ptr = local_details_;
 
-  // Only matchmaking sessions that can still be joined report available slots.
-  if (!(local_details_.Flags & MATCHMAKING) || IsDeleted() ||
-      IsJoinInProgressBlocked()) {
+  // Report available slots for joinable session types (including PRESENCE /
+  // PEER_NETWORK squad lobbies like Gears of War 3 that omit MATCHMAKING).
+  const bool joinable_session_type =
+      (local_details_.Flags & (MATCHMAKING | PRESENCE | PEER_NETWORK)) != 0;
+  if (!joinable_session_type || IsDeleted() || IsJoinInProgressBlocked()) {
     local_details_ptr->AvailablePublicSlots = 0;
     local_details_ptr->AvailablePrivateSlots = 0;
   }
@@ -825,7 +838,8 @@ X_RESULT XSession::MigrateHost(XGI_SESSION_MIGRATE* data) {
     return X_E_FAIL;
   }
 
-  if (data->user_index == XUserIndexNone) {
+  const bool is_new_host = (data->user_index != XUserIndexNone);
+  if (!is_new_host) {
     XELOGI("Session migration we are not host.");
   } else {
     XELOGI("Session migration we are new host.");
@@ -835,8 +849,14 @@ X_RESULT XSession::MigrateHost(XGI_SESSION_MIGRATE* data) {
   memset(SessionInfo_ptr, 0, sizeof(XSESSION_INFO));
 
   Uint64toXNKID(result->SessionID_UInt(), &SessionInfo_ptr->sessionID);
-  XLiveAPI::IpGetConsoleXnAddr(&SessionInfo_ptr->hostAddress);
-  GenerateIdentityExchangeKey(&SessionInfo_ptr->keyExchangeKey);
+  if (is_new_host) {
+    XLiveAPI::IpGetConsoleXnAddr(&SessionInfo_ptr->hostAddress);
+    GenerateIdentityExchangeKey(&SessionInfo_ptr->keyExchangeKey);
+  } else {
+    XLiveAPI::GetXnAddrFromSessionObject(*result,
+                                         &SessionInfo_ptr->hostAddress);
+    GenerateIdentityExchangeKey(&SessionInfo_ptr->keyExchangeKey);
+  }
 
   // Update session id to migrated session id
   session_id_ = result->SessionID_UInt();
@@ -859,36 +879,65 @@ X_RESULT XSession::RegisterArbitration(XGI_SESSION_ARBITRATION* data) {
   XSESSION_REGISTRATION_RESULTS* results_ptr =
       kernel_state_->memory()->TranslateVirtual<XSESSION_REGISTRATION_RESULTS*>(
           data->results_ptr);
+  if (!results_ptr) {
+    return X_E_INVALIDARG;
+  }
 
   const auto result =
       kernel_state()->GetXboxLiveAPI()->XSessionArbitration(session_id_);
+  if (!result) {
+    return X_E_FAIL;
+  }
+
+  const auto& machines = result->Machines();
+  if (machines.empty()) {
+    results_ptr->registrants_count = 0;
+    results_ptr->registrants_ptr = 0;
+    Uint64toXNKID(session_id_, &local_details_.xnkidArbitration);
+    local_details_.eState = XSESSION_STATE::REGISTRATION;
+    return X_ERROR_SUCCESS;
+  }
 
   const uint32_t registrants_ptr =
       kernel_state_->memory()->SystemHeapAlloc(static_cast<uint32_t>(
-          sizeof(XSESSION_REGISTRANT) * result->Machines().size()));
+          sizeof(XSESSION_REGISTRANT) * machines.size()));
+  if (!registrants_ptr) {
+    return X_ERROR_NOT_ENOUGH_MEMORY;
+  }
 
-  results_ptr->registrants_count =
-      static_cast<uint32_t>(result->Machines().size());
+  results_ptr->registrants_count = static_cast<uint32_t>(machines.size());
   results_ptr->registrants_ptr = registrants_ptr;
 
   XSESSION_REGISTRANT* registrants =
       kernel_state_->memory()->TranslateVirtual<XSESSION_REGISTRANT*>(
           registrants_ptr);
 
-  for (uint32_t i = 0; i < result->Machines().size(); i++) {
+  for (uint32_t i = 0; i < machines.size(); i++) {
     registrants[i].trustworthiness = 1;
 
-    registrants[i].machine_id = result->Machines()[i].machine_id;
-    registrants[i].num_users = result->Machines()[i].player_count;
+    registrants[i].machine_id = machines[i].machine_id;
+    const uint32_t safe_num_users = static_cast<uint32_t>(
+        std::min<size_t>(machines[i].player_count, machines[i].xuids.size()));
+    registrants[i].num_users = safe_num_users;
+
+    if (safe_num_users == 0) {
+      registrants[i].users_ptr = 0;
+      continue;
+    }
 
     const uint32_t users_ptr = kernel_state_->memory()->SystemHeapAlloc(
-        sizeof(uint64_t) * registrants[i].num_users);
+        sizeof(xe::be<uint64_t>) * safe_num_users);
+    if (!users_ptr) {
+      registrants[i].num_users = 0;
+      registrants[i].users_ptr = 0;
+      continue;
+    }
 
-    uint64_t* users_xuid_ptr =
-        kernel_state_->memory()->TranslateVirtual<uint64_t*>(users_ptr);
+    auto* users_xuid_ptr =
+        kernel_state_->memory()->TranslateVirtual<xe::be<uint64_t>*>(users_ptr);
 
-    for (uint32_t j = 0; j < registrants[i].num_users; j++) {
-      users_xuid_ptr[j] = result->Machines()[i].xuids[j];
+    for (uint32_t j = 0; j < safe_num_users; j++) {
+      users_xuid_ptr[j] = machines[i].xuids[j];
     }
 
     registrants[i].users_ptr = users_ptr;
@@ -1521,13 +1570,12 @@ void XSession::UpdateGameMode() {
 }
 
 bool XSession::IsSessionStarted() const {
-  return static_cast<uint32_t>(local_details_.eState.get()) &
-         static_cast<uint32_t>(XSESSION_STATE::INGAME);
+  return local_details_.eState.get() == XSESSION_STATE::INGAME;
 }
 
 bool XSession::IsSessionEnded() const {
-  return static_cast<uint32_t>(local_details_.eState.get()) &
-         static_cast<uint32_t>(XSESSION_STATE::REPORTING);
+  const XSESSION_STATE st = local_details_.eState.get();
+  return st == XSESSION_STATE::REPORTING || st == XSESSION_STATE::DELETED;
 }
 
 void XSession::NotifySessionCreationWarning(uint32_t user_index) const {
