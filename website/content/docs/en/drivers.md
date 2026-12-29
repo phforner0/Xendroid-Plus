@@ -28,11 +28,11 @@ The **In use** section shows the selected driver and the one the last session ac
 
 - **Sources**: GitHub repositories with driver releases. The default source is `K11MCH1/AdrenoToolsDrivers`; you can have up to 8. The app reads published releases (it ignores drafts and pre-releases) and only `.zip` files.
 - **Suggestion for this GPU**: based on the file and release names, the exact model comes before the family (for example, a7xx), always from the same family and newest first. The app warns that it is a choice based on names, not a guarantee.
-- **Import ZIP**: installs a package you already have.
+- **Installed → Import ZIP**: select the ZIP without extracting it. If you used [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/en.md), look in the creator’s folder under **Downloads → Driver Driver** or in the download folder you chose.
 
 Every package is checked before installing:
 
-1. the **SHA-256**, when the release publishes one: the downloaded file has to match; the badge says “SHA-256 published” or “No checksum published”;
+1. for downloads in Xendroid+, the **SHA-256** must match the one published with the release, if available. The badge says “SHA-256 published” or “No checksum published”. For a local ZIP, Xendroid+ calculates the hash but does not compare it with a published checksum.
 2. the library has to be Vulkan for 64-bit ARM;
 3. the ZIP has size limits (64 MB compressed, 256 MB uncompressed) and must name the library in `meta.json` or contain a single `.so`.
 

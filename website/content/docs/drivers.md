@@ -27,11 +27,11 @@ A seção **Em uso** mostra o driver escolhido e o que a última sessão de fato
 
 - **Fontes**: repositórios do GitHub com releases de drivers. A fonte padrão é `K11MCH1/AdrenoToolsDrivers`; dá para ter até 8. O app lê as releases publicadas (ignora rascunhos e prévias) e só os arquivos `.zip`.
 - **Sugestão para a sua GPU**: pelo nome dos arquivos e das releases, o modelo exato vem antes da família (por exemplo, a7xx), sempre da mesma família e o mais novo primeiro. O app avisa que é uma escolha pelos nomes, não uma garantia.
-- **Importar ZIP**: instala um pacote que você já tem.
+- **Instalados → Importar ZIP**: selecione o arquivo sem descompactá-lo. Se você usou o [Driver Driver](https://github.com/chosen-man/driver-driver/blob/main/docs/start/pt-BR.md), procure a pasta do criador em **Downloads → Driver Driver** ou na pasta de download que você escolheu.
 
 Todo pacote é conferido antes de instalar:
 
-1. o **SHA-256**, quando a release publica um: o arquivo baixado tem que bater; o selo diz “SHA-256 publicado” ou “Sem checksum publicado”;
+1. nos downloads pelo Xendroid+, o **SHA-256** do arquivo precisa bater com o da release, se disponível. O selo indica “SHA-256 publicado” ou “Sem checksum publicado”. Ao importar um ZIP local, o Xendroid+ calcula o hash sem compará-lo com o valor publicado.
 2. a biblioteca tem que ser Vulkan para ARM de 64 bits;
 3. o ZIP tem limites de tamanho (64 MB compactado, 256 MB descompactado) e precisa indicar a biblioteca no `meta.json` ou ter um único `.so`.
 
