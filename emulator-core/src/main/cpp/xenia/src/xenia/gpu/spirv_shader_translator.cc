@@ -111,8 +111,8 @@ DEFINE_int32(
     "allow fused multiply-add (results may differ in the last bits between "
     "shaders, so multipass effects repeating a calculation may not match "
     "exactly; no change in the code Turnip generates); 32 - keep the SM3 "
-    "'0 * anything = 0' handling only for products that can meet a non-finite "
-    "value produced by a reciprocal (rcp, 1 / 0 = Inf): interpolants, float "
+    "'0 * anything = 0' handling only for products that directly take the "
+    "result of a reciprocal (rcp, 1 / 0 = Inf): interpolants, float "
     "constants, fetches, ordinary arithmetic and sqrt/rsq/log/exp on them are "
     "assumed finite and non-overflowing, so unpremultiply divides in UI "
     "shaders stay exact while the finite products of scene shaders emit "
@@ -727,7 +727,8 @@ void SpirvShaderTranslator::StartTranslation() {
       !(math_relaxations_ & kMathRelaxationMultiplyZero)) {
     AnalyzeShaderNonFiniteOperands(
         current_shader(), mul_taint_,
-        (math_relaxations_ & kMathRelaxationMultiplyZeroFiniteInputs) != 0);
+        is_pixel_shader() &&
+            (math_relaxations_ & kMathRelaxationMultiplyZeroFiniteInputs) != 0);
   }
   use_shared_memory_bda_ =
       !is_depth_only_fragment_shader_ && features_.buffer_device_address &&
