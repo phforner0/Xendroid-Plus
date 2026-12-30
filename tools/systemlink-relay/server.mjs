@@ -16,6 +16,11 @@ export const SUBNET_PREFIX = 0x0afa0000; // 10.250.0.0
 export const SUBNET_BROADCAST = 0x0afa00ff; // 10.250.0.255
 export const GLOBAL_BROADCAST = 0xffffffff; // 255.255.255.255
 
+export const MAX_PORTS_PER_MEMBER = 64;
+export const MAX_RATE_BUCKETS = 8192;
+// A port that moved data this recently is in use and is not evicted to make room.
+const ACTIVE_PORT_MS = 10_000;
+
 const ROOM_REGEX = /^[A-Z0-9]{1,8}$/;
 
 function parseRoom(buf, offset) {
@@ -47,6 +52,14 @@ function endpointKey(rinfo) {
   return `${rinfo.address}:${rinfo.port}`;
 }
 
+// The app 0.6.0 numbers ports below 1024 as the host's (port + 10000), newer apps as
+// the game's. This is the same port in the other numbering (port offset 0).
+function aliasPort(port) {
+  if (port > 0 && port < 1024) return port + 10_000;
+  if (port >= 10_000 && port < 11_024) return port - 10_000;
+  return null;
+}
+
 export function createRelayServer(options = {}) {
   const host = options.host ?? '0.0.0.0';
   const port = options.port ?? 30740;
@@ -65,19 +78,23 @@ export function createRelayServer(options = {}) {
   const rooms = new Map();
   // ip -> { windowStart, count }
   const rateBuckets = new Map();
+  // ip -> number of members whose default endpoint is there
+  const memberIps = new Map();
   let sweepTimer = null;
 
   function allowRate(address, now) {
     if (rateLimitPerSec <= 0) return true;
     let bucket = rateBuckets.get(address);
     if (!bucket || now - bucket.windowStart >= 1000) {
-      if (rateBuckets.size >= 8192) {
-        for (const [ip, b] of rateBuckets.entries()) {
-          if (now - b.windowStart >= 1000) {
-            rateBuckets.delete(ip);
-          }
-        }
-        if (rateBuckets.size >= 8192) return false;
+      // Re-inserting keeps Map order = window age: expired buckets are all at the front.
+      rateBuckets.delete(address);
+      for (const [ip, b] of rateBuckets) {
+        if (now - b.windowStart < 1000) break;
+        rateBuckets.delete(ip);
+      }
+      if (rateBuckets.size >= MAX_RATE_BUCKETS) {
+        if (!memberIps.has(address)) return false;
+        rateBuckets.delete(rateBuckets.keys().next().value);
       }
       bucket = { windowStart: now, count: 1 };
       rateBuckets.set(address, bucket);
@@ -99,16 +116,36 @@ export function createRelayServer(options = {}) {
     }
   }
 
+  function setDefaultEndpoint(member, ep) {
+    const prev = member.defaultEndpoint?.address;
+    if (prev !== ep?.address) {
+      if (prev !== undefined) {
+        const left = memberIps.get(prev) - 1;
+        if (left > 0) memberIps.set(prev, left);
+        else memberIps.delete(prev);
+      }
+      if (ep) memberIps.set(ep.address, (memberIps.get(ep.address) ?? 0) + 1);
+    }
+    member.defaultEndpoint = ep;
+  }
+
+  function forgetEndpoints(room, member) {
+    for (const epKey of member.endpointLastSeen.keys()) {
+      if (room.endpoints.get(epKey) === member.mac) {
+        room.endpoints.delete(epKey);
+      }
+    }
+    member.endpointLastSeen.clear();
+    member.ports.clear();
+    setDefaultEndpoint(member, null);
+  }
+
   function removeMember(roomName, room, mac) {
     const member = room.members.get(mac);
     if (!member) return;
     room.members.delete(mac);
     room.ipToMac.delete(member.ipv4);
-    for (const epKey of member.endpointLastSeen.keys()) {
-      if (room.endpoints.get(epKey) === mac) {
-        room.endpoints.delete(epKey);
-      }
-    }
+    forgetEndpoints(room, member);
     if (room.members.size === 0) {
       rooms.delete(roomName);
     }
@@ -132,7 +169,34 @@ export function createRelayServer(options = {}) {
     return false;
   }
 
-  function bindEndpoint(room, member, bindPort, rinfo, now) {
+  function dropEndpoint(room, member, epKey) {
+    member.endpointLastSeen.delete(epKey);
+    if (room.endpoints.get(epKey) === member.mac) {
+      room.endpoints.delete(epKey);
+    }
+  }
+
+  // Drops the least recently used port, preferring those that are not moving data.
+  function evictPort(room, member, keepPort, now) {
+    let victim = null;
+    let victimActive = true;
+    let victimUsedAt = Infinity;
+    for (const [port, ep] of member.ports) {
+      if (port === keepPort) continue;
+      const active = now - ep.dataAt < ACTIVE_PORT_MS;
+      if (active === victimActive ? ep.usedAt < victimUsedAt : !active) {
+        victim = port;
+        victimActive = active;
+        victimUsedAt = ep.usedAt;
+      }
+    }
+    if (victim === null) return;
+    const epKey = endpointKey(member.ports.get(victim));
+    member.ports.delete(victim);
+    if (!isEndpointReferenced(member, epKey)) dropEndpoint(room, member, epKey);
+  }
+
+  function bindEndpoint(room, member, bindPort, rinfo, now, isData = false) {
     const ep = { address: rinfo.address, port: rinfo.port };
     const key = endpointKey(rinfo);
     let replacedKey = null;
@@ -142,35 +206,33 @@ export function createRelayServer(options = {}) {
         const prevKey = endpointKey(prev);
         if (prevKey !== key) replacedKey = prevKey;
       }
-      member.ports.set(bindPort, ep);
+      const dataAt = isData ? now : (prev?.dataAt ?? -Infinity);
+      member.ports.set(bindPort, { ...ep, usedAt: now, dataAt });
+      if (member.ports.size > MAX_PORTS_PER_MEMBER) evictPort(room, member, bindPort, now);
     }
     if (bindPort === 0 || !member.defaultEndpoint) {
       if (member.defaultEndpoint) {
         const prevDefKey = endpointKey(member.defaultEndpoint);
         if (prevDefKey !== key) replacedKey = replacedKey || prevDefKey;
       }
-      member.defaultEndpoint = ep;
+      setDefaultEndpoint(member, ep);
     }
     room.endpoints.set(key, member.mac);
     member.endpointLastSeen.set(key, now);
 
     // Drop superseded endpoint key if no port/default still points to it.
     if (replacedKey && !isEndpointReferenced(member, replacedKey)) {
-      member.endpointLastSeen.delete(replacedKey);
-      if (room.endpoints.get(replacedKey) === member.mac) {
-        room.endpoints.delete(replacedKey);
-      }
+      dropEndpoint(room, member, replacedKey);
     }
 
     // Cap ephemeral endpoints per member (e.g. one-shot QoS probe sockets).
     if (member.endpointLastSeen.size > 64) {
+      const referenced = new Set(Array.from(member.ports.values(), endpointKey));
+      if (member.defaultEndpoint) referenced.add(endpointKey(member.defaultEndpoint));
       for (const [epKey, seenAt] of member.endpointLastSeen.entries()) {
-        if (epKey === key || isEndpointReferenced(member, epKey)) continue;
+        if (epKey === key || referenced.has(epKey)) continue;
         if (now - seenAt > Math.min(ttlMs, 5_000) || member.endpointLastSeen.size > 64) {
-          member.endpointLastSeen.delete(epKey);
-          if (room.endpoints.get(epKey) === member.mac) {
-            room.endpoints.delete(epKey);
-          }
+          dropEndpoint(room, member, epKey);
         }
       }
     }
@@ -221,13 +283,11 @@ export function createRelayServer(options = {}) {
       };
       room.members.set(mac, member);
       room.ipToMac.set(ipv4, mac);
-    } else if (
-      member.defaultEndpoint &&
-      member.defaultEndpoint.address !== rinfo.address &&
-      now - member.lastSeen < Math.min(ttlMs, 10_000)
-    ) {
+    } else if (member.defaultEndpoint && member.defaultEndpoint.address !== rinfo.address) {
       // Reject active cross-IP MAC hijacking while still permitting roaming after idle.
-      return;
+      if (now - member.lastSeen < Math.min(ttlMs, 10_000)) return;
+      // Roamed: nothing bound on the old network is reachable any more.
+      forgetEndpoints(room, member);
     }
 
     member.lastSeen = now;
@@ -240,6 +300,14 @@ export function createRelayServer(options = {}) {
     ack.writeUInt32BE(member.ipv4 >>> 0, 13);
     ack[17] = Math.min(255, room.members.size);
     safeSend(ack, rinfo.port, rinfo.address);
+  }
+
+  function targetEndpoint(target, dstPort, now) {
+    const bound = target.ports.get(dstPort) ?? target.ports.get(aliasPort(dstPort));
+    if (!bound) return target.defaultEndpoint;
+    bound.usedAt = now;
+    bound.dataAt = now;
+    return bound;
   }
 
   function handleData(msg, rinfo, now) {
@@ -260,7 +328,7 @@ export function createRelayServer(options = {}) {
     const dstPort = msg.readUInt16BE(19);
 
     sender.lastSeen = now;
-    bindEndpoint(room, sender, srcPort, rinfo, now);
+    bindEndpoint(room, sender, srcPort, rinfo, now, true);
 
     // Rewrite bytes [13..16] to sender's virtual IPv4.
     const out = Buffer.from(msg);
@@ -270,7 +338,7 @@ export function createRelayServer(options = {}) {
     if (isBroadcast) {
       for (const target of room.members.values()) {
         if (target.mac === sender.mac) continue;
-        const ep = target.ports.get(dstPort) ?? target.defaultEndpoint;
+        const ep = targetEndpoint(target, dstPort, now);
         if (ep) {
           safeSend(out, ep.port, ep.address);
         }
@@ -282,7 +350,7 @@ export function createRelayServer(options = {}) {
     if (!targetMac) return;
     const target = room.members.get(targetMac);
     if (!target) return;
-    const ep = target.ports.get(dstPort) ?? target.defaultEndpoint;
+    const ep = targetEndpoint(target, dstPort, now);
     if (ep) {
       safeSend(out, ep.port, ep.address);
     }
@@ -322,13 +390,14 @@ export function createRelayServer(options = {}) {
           removeMember(roomName, room, mac);
           continue;
         }
+        // Live sockets re-JOIN every 5 s; a port silent for a whole TTL was closed.
+        for (const [port, ep] of member.ports) {
+          if (now - ep.usedAt > ttlMs) member.ports.delete(port);
+        }
         // Evict stale ephemeral endpoints that are no longer active port bindings.
         for (const [epKey, seenAt] of member.endpointLastSeen.entries()) {
           if (now - seenAt > ttlMs && !isEndpointReferenced(member, epKey)) {
-            member.endpointLastSeen.delete(epKey);
-            if (room.endpoints.get(epKey) === mac) {
-              room.endpoints.delete(epKey);
-            }
+            dropEndpoint(room, member, epKey);
           }
         }
       }
@@ -422,6 +491,15 @@ export function createRelayServer(options = {}) {
         members += room.members.size;
       }
       return { rooms: rooms.size, members };
+    },
+    endpointCounts() {
+      let ports = 0;
+      let endpoints = 0;
+      for (const room of rooms.values()) {
+        endpoints += room.endpoints.size;
+        for (const member of room.members.values()) ports += member.ports.size;
+      }
+      return { ports, endpoints };
     },
     sweepExpired,
   };

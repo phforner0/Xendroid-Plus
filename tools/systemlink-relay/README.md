@@ -41,6 +41,9 @@ All packets start with 4-byte ASCII magic `"XDR1"` (`58 44 52 31`) and 1-byte me
 - Rooms are 1–8 ASCII alphanumeric characters (`[A-Z0-9]{1,8}`).
 - Each `(room, mac)` receives a stable virtual IPv4 address in `10.250.0.2`–`10.250.0.254`.
 - Members expire after 30 seconds of inactivity unless refreshed by `JOIN` or `DATA`.
+- A member keeps at most 64 bound ports (least recently used dropped first, ports moving data kept); a port with no `JOIN` or `DATA` for 30 seconds is forgotten.
+- A `JOIN` from a new IP is refused while the member is active; after 10 seconds idle it moves every endpoint to the new IP.
+- A `dst_p` nobody bound is also tried as `dst_p + 10000` (below 1024) or `dst_p - 10000` (10000-11023), so app 0.6.0 and newer ones share a room (port offset 0).
 
 ## Running Tests
 

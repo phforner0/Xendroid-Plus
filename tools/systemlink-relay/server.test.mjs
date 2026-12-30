@@ -12,6 +12,8 @@ import {
   MSG_LEAVE,
   SUBNET_BROADCAST,
   GLOBAL_BROADCAST,
+  MAX_PORTS_PER_MEMBER,
+  MAX_RATE_BUCKETS,
 } from './server.mjs';
 
 function makeRoomBuf(room) {
@@ -357,34 +359,136 @@ test('cross-IP LEAVE spoofing and active MAC hijacking are rejected while idle r
   }
 });
 
-test('ephemeral endpoints are capped and stale entries swept without leaking room state', async () => {
-  let fakeNow = 3_000_000;
-  const server = createRelayServer({
-    host: '127.0.0.1',
-    port: 0,
-    ttlMs: 30_000,
-    maxPacketsPerSec: 10_000,
-    now: () => fakeNow,
-  });
+const MAC_A = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02];
+const MAC_B = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x03];
+
+// Drives the server without the network: injects datagrams and records what it sends.
+async function fakeRelay(options = {}) {
+  const clock = { now: 3_000_000 };
+  const server = createRelayServer({ host: '127.0.0.1', port: 0, now: () => clock.now, ...options });
   await server.start();
+  const sent = [];
+  server.socket.send = (buf, port, address) => sent.push({ buf, to: `${address}:${port}` });
+  const emit = (msg, from) => {
+    const [address, port] = from.split(':');
+    server.socket.emit('message', msg, { address, port: Number(port) });
+  };
+  const join = (mac, from, bindPort = 0) => emit(encodeJoin('CAP01', mac, bindPort), from);
+  const data = (from, dstIp, srcPort, dstPort) => {
+    sent.length = 0;
+    emit(encodeData('CAP01', dstIp, srcPort, dstPort, 'x'), from);
+    return sent.map((p) => p.to);
+  };
+  return { server, clock, sent, emit, join, data };
+}
+
+const IP_A = 0x0afa0002;
+const IP_B = 0x0afa0003;
+
+test('ephemeral endpoints are capped with port > 0 and port 0, and stale ones swept', async () => {
+  const { server, clock, join } = await fakeRelay({ rateLimitPerSec: 10_000 });
   try {
-    const macA = [0x02, 0xaa, 0xbb, 0xcc, 0xdd, 0x02];
-    server.socket.emit('message', encodeJoin('CAP01', macA, 3074), {
-      address: '198.51.100.20',
-      port: 40000,
-    });
-    // Simulate 90 ephemeral QoS probe sockets (bindPort=0) from the same member.
+    join(MAC_A, '198.51.100.20:40000', 3074);
     for (let i = 1; i <= 90; i++) {
-      fakeNow += 50;
-      server.socket.emit('message', encodeJoin('CAP01', macA, 0), {
-        address: '198.51.100.20',
-        port: 50000 + i,
-      });
+      clock.now += 50;
+      join(MAC_A, `198.51.100.20:${50000 + i}`, 0);
     }
-    assert.deepEqual(server.stats(), { rooms: 1, members: 1 });
-    fakeNow += 31_000;
+    assert.deepEqual(server.endpointCounts(), { ports: 1, endpoints: 2 });
+    for (let i = 1; i <= 90; i++) {
+      clock.now += 50;
+      join(MAC_A, `198.51.100.20:${51000 + i}`, 20000 + i);
+    }
+    const counts = server.endpointCounts();
+    assert.equal(counts.ports, MAX_PORTS_PER_MEMBER);
+    assert.ok(counts.endpoints <= MAX_PORTS_PER_MEMBER + 1, `${counts.endpoints} endpoints`);
+
+    // Ports that stopped being refreshed expire while the member stays.
+    clock.now += 20_000;
+    join(MAC_A, '198.51.100.20:40000', 3074);
+    clock.now += 20_000;
+    join(MAC_A, '198.51.100.20:50090', 0);
     server.sweepExpired();
-    assert.deepEqual(server.stats(), { rooms: 0, members: 0 });
+    assert.deepEqual(server.endpointCounts(), { ports: 1, endpoints: 2 });
+  } finally {
+    await server.stop();
+  }
+});
+
+test('the port cap never drops a port carrying traffic', async () => {
+  const { server, clock, join, data } = await fakeRelay({ rateLimitPerSec: 10_000 });
+  try {
+    join(MAC_A, '198.51.100.20:40000');
+    join(MAC_A, '198.51.100.20:40001', 3074); // receives only
+    join(MAC_A, '198.51.100.20:40002', 3075); // sends only
+    join(MAC_B, '198.51.100.30:41000');
+    join(MAC_B, '198.51.100.30:41001', 3074);
+    data('198.51.100.20:40002', IP_B, 3075, 3074);
+    data('198.51.100.30:41001', IP_A, 3074, 3074);
+    for (let i = 1; i <= 90; i++) {
+      clock.now += 50;
+      join(MAC_A, `198.51.100.20:${51000 + i}`, 20000 + i);
+    }
+    assert.deepEqual(data('198.51.100.30:41001', IP_A, 3074, 3074), ['198.51.100.20:40001']);
+    assert.deepEqual(data('198.51.100.30:41001', IP_A, 3074, 3075), ['198.51.100.20:40002']);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('roaming with a bound port moves every endpoint to the new IP', async () => {
+  const { server, clock, emit, join, data } = await fakeRelay();
+  try {
+    join(MAC_A, '198.51.100.20:40000');
+    join(MAC_A, '198.51.100.20:40001', 3074);
+    join(MAC_B, '198.51.100.30:41000', 3074);
+    clock.now += 11_000;
+    join(MAC_A, '203.0.113.50:42001', 3074);
+    assert.deepEqual(data('198.51.100.30:41000', IP_A, 3074, 3074), ['203.0.113.50:42001']);
+    assert.deepEqual(data('198.51.100.30:41000', IP_A, 3074, 9), ['203.0.113.50:42001']);
+    emit(encodeLeave('CAP01', MAC_A), '198.51.100.20:40000');
+    assert.equal(server.stats().members, 2);
+    // Still protected against takeover once it is active on the new IP.
+    join(MAC_A, '198.51.100.20:40001', 3074);
+    assert.deepEqual(data('198.51.100.30:41000', IP_A, 3074, 3074), ['203.0.113.50:42001']);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('mixed room: guest and host port numbering reach each other both ways', async () => {
+  const { server, join, data } = await fakeRelay();
+  try {
+    // A is 0.6.0 (host ports), B is the new app (guest ports).
+    join(MAC_A, '198.51.100.20:40000');
+    join(MAC_A, '198.51.100.20:40001', 11000);
+    join(MAC_B, '198.51.100.30:41000');
+    join(MAC_B, '198.51.100.30:41001', 1000);
+    assert.deepEqual(data('198.51.100.30:41001', IP_A, 1000, 1000), ['198.51.100.20:40001']);
+    assert.deepEqual(data('198.51.100.20:40001', IP_B, 11000, 11000), ['198.51.100.30:41001']);
+    assert.deepEqual(data('198.51.100.20:40001', GLOBAL_BROADCAST, 11000, 11000), ['198.51.100.30:41001']);
+    assert.deepEqual(data('198.51.100.30:41001', GLOBAL_BROADCAST, 1000, 1000), ['198.51.100.20:40001']);
+    // Outside the shifted range there is no alias: control socket.
+    assert.deepEqual(data('198.51.100.30:41001', IP_A, 1000, 11024), ['198.51.100.20:40000']);
+  } finally {
+    await server.stop();
+  }
+});
+
+test('full rate table keeps serving room members and refuses only newcomers', async () => {
+  const { server, clock, emit, join, sent } = await fakeRelay();
+  try {
+    join(MAC_A, '198.51.100.20:40000');
+    clock.now += 1_100;
+    for (let i = 0; i < MAX_RATE_BUCKETS; i++) emit(encodePing([0, 0, 0, 0, 0, 0, 0, 0]), `ip-${i}:1`);
+    sent.length = 0;
+    emit(encodePing([0, 0, 0, 0, 0, 0, 0, 0]), 'newcomer:1');
+    assert.equal(sent.length, 0);
+    join(MAC_A, '198.51.100.20:40000');
+    assert.equal(sent.length, 1);
+    // Expired buckets make room again.
+    clock.now += 1_100;
+    emit(encodePing([0, 0, 0, 0, 0, 0, 0, 0]), 'newcomer:1');
+    assert.equal(sent.length, 2);
   } finally {
     await server.stop();
   }
