@@ -644,11 +644,8 @@ X_HRESULT XLiveBaseApp::XPresenceCreateEnumerator(uint32_t buffer_ptr,
   const auto peer_xuids =
       std::vector<uint64_t>(peer_xuids_ptr, peer_xuids_ptr + num_peers);
 
-  const uint32_t end_index = static_cast<uint32_t>(std::min<uint64_t>(
-      static_cast<uint64_t>(peer_xuids.size()),
-      static_cast<uint64_t>(starting_index) +
-          static_cast<uint64_t>(e->items_per_enumerate())));
-  for (uint32_t i = starting_index; i < end_index; i++) {
+  // All of them: max_peers is only how many each XEnumerate gives.
+  for (uint32_t i = starting_index; i < num_peers; i++) {
     const xe::be<uint64_t> peer_xuid = peer_xuids[i];
 
     const auto friends_manager = kernel_state_->friends_manager();
@@ -961,11 +958,8 @@ X_HRESULT XLiveBaseApp::XFriendsCreateEnumerator(uint32_t buffer_ptr,
     return result;
   }
 
-  const uint32_t end_index = static_cast<uint32_t>(std::min<uint64_t>(
-      static_cast<uint64_t>(X_ONLINE_MAX_FRIENDS),
-      static_cast<uint64_t>(friends_starting_index) +
-          static_cast<uint64_t>(e->items_per_enumerate())));
-  for (uint32_t i = friends_starting_index; i < end_index; i++) {
+  // All of them: friends_amount is only how many each XEnumerate gives.
+  for (uint32_t i = friends_starting_index; i < X_ONLINE_MAX_FRIENDS; i++) {
     const auto peer = kernel_state_->friends_manager()->GetFriendFromIndex(
         profile->xuid(), i);
 
@@ -3046,10 +3040,20 @@ X_HRESULT XLiveBaseApp::XPresenceGetState(uint32_t buffer_ptr,
 
   uint64_t xuid = xe::load_and_swap<uint64_t>(memory_->TranslateVirtual(
       static_cast<uint32_t>(entry->xuid.argument_value_ptr)));
-  auto state_flags_ptr = memory_->TranslateVirtual<xe::be<uint32_t>*>(
-      static_cast<uint32_t>(entry->state_flags_ptr.argument_value_ptr));
-  auto session_id_ptr = memory_->TranslateVirtual<XNKID*>(
-      static_cast<uint32_t>(entry->session_id_ptr.argument_value_ptr));
+  // Both are optional, and address 0 translates to a host pointer that isn't
+  // null.
+  const uint32_t state_flags_address =
+      static_cast<uint32_t>(entry->state_flags_ptr.argument_value_ptr);
+  const uint32_t session_id_address =
+      static_cast<uint32_t>(entry->session_id_ptr.argument_value_ptr);
+  auto state_flags_ptr =
+      state_flags_address
+          ? memory_->TranslateVirtual<xe::be<uint32_t>*>(state_flags_address)
+          : nullptr;
+  auto session_id_ptr =
+      session_id_address
+          ? memory_->TranslateVirtual<XNKID*>(session_id_address)
+          : nullptr;
 
   if (state_flags_ptr) {
     *state_flags_ptr = 0;

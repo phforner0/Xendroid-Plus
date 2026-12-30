@@ -144,18 +144,15 @@ void XLiveAPI::IpGetConsoleXnAddr(XNADDR* XnAddr_ptr) {
       }
     }
     XnAddr_ptr->wPortOnline = xbl_api->GetPlayerPort();
+    // Not System Link's address: asking for it would start System Link and join
+    // its room, and it is one of that room's.
     if (XnAddr_ptr->ina.s_addr == 0) {
-      const uint32_t sl_addr = systemlink::LocalAddress();
-      if (sl_addr != 0) {
-        XnAddr_ptr->ina.s_addr = htonl(sl_addr);
-        XnAddr_ptr->inaOnline.s_addr = htonl(sl_addr);
-      } else if (adapter_local_ip.sin_addr.s_addr != 0) {
-        XnAddr_ptr->ina = adapter_local_ip.sin_addr;
-        XnAddr_ptr->inaOnline = adapter_local_ip.sin_addr;
-      }
+      XnAddr_ptr->ina = adapter_local_ip.sin_addr;
+      XnAddr_ptr->inaOnline = adapter_local_ip.sin_addr;
     }
   } else if (GetCurrentNetworkMode() == NETWORK_MODE::LAN ||
-             (cvars::network_enabled && systemlink::Enabled())) {
+             (GetCurrentNetworkMode() != NETWORK_MODE::XBOXLIVE &&
+              cvars::network_enabled && systemlink::Enabled())) {
     const uint32_t sl_addr = systemlink::LocalAddress();
     if (sl_addr != 0) {
       XnAddr_ptr->ina.s_addr = htonl(sl_addr);

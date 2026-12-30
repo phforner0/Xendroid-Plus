@@ -93,6 +93,8 @@ class P2pManager {
   bool RemovePeer(uint32_t peer_virtual_ip);
   // Resets active ICE peers/role/injector while keeping registered game UDP
   // host ports intact so reconnecting P2P mid-session still delivers packets.
+  // Offers and answers still gathering come out empty. Waits for none of it: the
+  // agents are destroyed in the reaper thread.
   void ResetSession();
   void Shutdown();
 
@@ -135,10 +137,27 @@ class P2pManager {
   void StopReaperThread();
   void EnqueueDestroy(juice_agent_t* agent, CallbackToken* token);
 
-  std::shared_ptr<PeerSession> CreateAgentSession(
-      uint32_t peer_virtual_ip, const std::string& stun_server,
-      uint16_t* chosen_local_port_out, bool enable_upnp = false,
-      const std::string& remote_sdp = {});
+  // The *Locked ones are called with peers_mutex_ held. Sessions taken out of the
+  // manager are closed after it is released.
+  bool StartHostLocked(uint16_t port_offset,
+                       std::vector<std::shared_ptr<PeerSession>>* ended);
+  std::shared_ptr<PeerSession> AddGatheringSessionLocked(uint32_t virtual_ip);
+  std::vector<std::shared_ptr<PeerSession>> TakeSessionsLocked();
+  static void CloseSessions(
+      const std::vector<std::shared_ptr<PeerSession>>& sessions);
+  // Makes a gathering session one of the peers. False if it ended meanwhile.
+  bool PublishSession(const std::shared_ptr<PeerSession>& session,
+                      const std::string& invite);
+  void DropGatheringSession(const std::shared_ptr<PeerSession>& session);
+  // Ends everything, or nothing if |only_if_gathering| ended already: what there
+  // is then is of someone else.
+  void EndSession(const std::shared_ptr<PeerSession>& only_if_gathering);
+
+  // Gives |session| its agent and starts gathering. False if that failed or the
+  // session ended meanwhile.
+  bool StartAgent(const std::shared_ptr<PeerSession>& session,
+                  const std::string& stun_server, bool enable_upnp = false,
+                  const std::string& remote_sdp = {});
 
   void PingPeers() const;
   static void SendPing(PeerSession& peer, uint8_t kind, const uint8_t* payload);
@@ -174,6 +193,9 @@ class P2pManager {
 
   mutable std::mutex peers_mutex_;
   std::vector<std::shared_ptr<PeerSession>> peers_;
+  // Those whose offer or answer is still in the making, so that whoever ends the
+  // session finds them too.
+  std::vector<std::shared_ptr<PeerSession>> gathering_;
   std::string last_invite_;
   uint32_t next_peer_host_octet_ = 2;
 

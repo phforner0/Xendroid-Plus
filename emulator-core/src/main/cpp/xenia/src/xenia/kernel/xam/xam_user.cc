@@ -1893,6 +1893,8 @@ dword_result_t XamUserCreateStatsEnumerator_entry(
   const uint32_t results_address =
       kernel_state()->memory()->SystemHeapAlloc(buffer_size);
   if (!results_address) {
+    // The title never gets the handle to close it.
+    e->ReleaseHandle();
     return X_ERROR_NOT_ENOUGH_MEMORY;
   }
 

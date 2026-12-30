@@ -267,16 +267,42 @@ struct P2pManager::PeerSession
     return agent;
   }
 
-  void SetAgent(std::shared_ptr<juice_agent_t> next_agent) {
+  // False, and the agent goes away, if the session was closed already.
+  bool SetAgent(std::shared_ptr<juice_agent_t> next_agent) {
+    std::lock_guard<std::mutex> lk(agent_mutex);
+    if (closed) {
+      return false;
+    }
+    agent = std::move(next_agent);
+    return true;
+  }
+
+  // For good. Whoever waits for its candidates stops waiting.
+  void Close() {
     std::shared_ptr<juice_agent_t> prev;
     {
       std::lock_guard<std::mutex> lk(agent_mutex);
+      closed = true;
       prev = std::move(agent);
-      agent = std::move(next_agent);
     }
+    {
+      std::lock_guard<std::mutex> lk(mutex);
+      gathering_done = true;
+    }
+    cv.notify_all();
   }
 
-  void ResetAgent() { SetAgent(nullptr); }
+  // Its agent, once it has gathered or |timeout_ms| went by. None if closed.
+  std::shared_ptr<juice_agent_t> WaitForCandidates(int timeout_ms) {
+    {
+      std::unique_lock<std::mutex> lk(mutex);
+      cv.wait_for(lk, std::chrono::milliseconds(timeout_ms),
+                  [this]() { return gathering_done; });
+    }
+    return GetAgent();
+  }
+
+  bool closed = false;  // With agent_mutex.
 
   std::mutex mutex;
   std::condition_variable cv;
@@ -336,7 +362,10 @@ P2pManager::P2pManager() {
   });
 }
 
-P2pManager::~P2pManager() { Shutdown(); }
+P2pManager::~P2pManager() {
+  Shutdown();
+  StopReaperThread();
+}
 
 void P2pManager::EnsureReaperThread() {
   std::lock_guard<std::mutex> lock(destroy_mutex_);
@@ -439,10 +468,9 @@ void P2pManager::CloseInjectorSocket() {
   injector_port_.store(0);
 }
 
-std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
-    uint32_t peer_virtual_ip, const std::string& stun_server,
-    uint16_t* chosen_local_port_out, bool enable_upnp,
-    const std::string& remote_sdp) {
+bool P2pManager::StartAgent(const std::shared_ptr<PeerSession>& session,
+                            const std::string& stun_server, bool enable_upnp,
+                            const std::string& remote_sdp) {
   EnsureReaperThread();
   std::string stun_host;
   uint16_t stun_port = stun::kDefaultPort;
@@ -454,9 +482,6 @@ std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
     stun_host = "stun.l.google.com";
     stun_port = stun::kDefaultPort;
   }
-
-  auto session = std::make_shared<PeerSession>();
-  session->virtual_ip = peer_virtual_ip;
 
   const uint16_t probed_port = ProbeFreeUdpPort();
   session->local_udp_port = probed_port;
@@ -492,7 +517,7 @@ std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
 
   std::shared_ptr<juice_agent_t> agent = wrap_agent(juice_create(&cfg), token);
   if (!agent) {
-    return nullptr;
+    return false;
   }
 
   // CSPRNG ufrag & pwd (override defaults with platform CSPRNG tokens).
@@ -529,20 +554,63 @@ std::shared_ptr<P2pManager::PeerSession> P2pManager::CreateAgentSession(
     cfg.user_ptr = token;
     agent = wrap_agent(juice_create(&cfg), token);
     if (!prepare_and_gather(agent)) {
-      agent.reset();
-      return nullptr;
+      return false;
     }
   }
 
-  session->SetAgent(std::move(agent));
+  if (!session->SetAgent(std::move(agent))) {
+    return false;
+  }
   if (enable_upnp && session->local_udp_port != 0) {
     NatTraversalService::Instance().EnsureUpnpMappingAsync(
         session->local_udp_port, "", "", "UDP");
   }
-  if (chosen_local_port_out) {
-    *chosen_local_port_out = session->local_udp_port;
-  }
+  return true;
+}
+
+std::shared_ptr<P2pManager::PeerSession> P2pManager::AddGatheringSessionLocked(
+    uint32_t virtual_ip) {
+  auto session = std::make_shared<PeerSession>();
+  session->virtual_ip = virtual_ip;
+  gathering_.push_back(session);
   return session;
+}
+
+std::vector<std::shared_ptr<P2pManager::PeerSession>>
+P2pManager::TakeSessionsLocked() {
+  std::vector<std::shared_ptr<PeerSession>> sessions = std::move(peers_);
+  sessions.insert(sessions.end(), gathering_.begin(), gathering_.end());
+  peers_.clear();
+  gathering_.clear();
+  last_invite_.clear();
+  return sessions;
+}
+
+void P2pManager::CloseSessions(
+    const std::vector<std::shared_ptr<PeerSession>>& sessions) {
+  for (const auto& session : sessions) {
+    session->Close();
+  }
+}
+
+bool P2pManager::PublishSession(const std::shared_ptr<PeerSession>& session,
+                                const std::string& invite) {
+  std::lock_guard<std::mutex> lock(peers_mutex_);
+  if (std::erase(gathering_, session) == 0) {
+    return false;
+  }
+  peers_.push_back(session);
+  last_invite_ = invite;
+  return true;
+}
+
+void P2pManager::DropGatheringSession(
+    const std::shared_ptr<PeerSession>& session) {
+  {
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    std::erase(gathering_, session);
+  }
+  session->Close();
 }
 
 bool P2pManager::StartHost(const std::string& stun_server,
@@ -550,24 +618,27 @@ bool P2pManager::StartHost(const std::string& stun_server,
                            uint16_t port_offset) {
   (void)stun_server;
   (void)local_addrs_csv;
-  EnsureReaperThread();
+  std::vector<std::shared_ptr<PeerSession>> ended;
+  bool started;
+  {
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    started = StartHostLocked(port_offset, &ended);
+  }
+  CloseSessions(ended);
+  return started;
+}
+
+bool P2pManager::StartHostLocked(
+    uint16_t port_offset, std::vector<std::shared_ptr<PeerSession>>* ended) {
   if (!EnsureInjectorSocket()) {
     return false;
   }
   port_offset_.store(systemlink::p2p::ClampPortOffset(port_offset));
   if (role_.load() != P2pRole::Host) {
-    std::vector<std::shared_ptr<PeerSession>> old_peers;
-    {
-      std::lock_guard<std::mutex> lock(peers_mutex_);
-      old_peers.swap(peers_);
-      last_invite_.clear();
-      next_peer_host_octet_ = 2;
-      role_.store(P2pRole::Host);
-      local_virtual_ip_.store(systemlink::p2p::kHostVirtualIp);
-    }
-    for (auto& p : old_peers) {
-      p->ResetAgent();
-    }
+    *ended = TakeSessionsLocked();
+    next_peer_host_octet_ = 2;
+    role_.store(P2pRole::Host);
+    local_virtual_ip_.store(systemlink::p2p::kHostVirtualIp);
   }
   active_.store(true);
   XELOGI("P2P: Host initialized at {}",
@@ -581,55 +652,55 @@ std::string P2pManager::CreateHostOffer(const std::string& stun_server,
                                         int gather_timeout_ms,
                                         uint32_t* assigned_peer_ip_out,
                                         bool enable_upnp) {
-  if (!StartHost(stun_server, local_addrs_csv, port_offset)) {
-    return {};
-  }
-
-  uint32_t assigned_ip = 0;
+  // In one step, for the session to be there for whoever ends the hosting.
+  std::shared_ptr<PeerSession> session;
+  std::vector<std::shared_ptr<PeerSession>> ended;
   {
     std::lock_guard<std::mutex> lock(peers_mutex_);
-    if (next_peer_host_octet_ > 254) {
-      XELOGW("P2P: peer virtual subnet exhausted");
-      return {};
+    if (StartHostLocked(port_offset, &ended)) {
+      if (next_peer_host_octet_ > 254) {
+        XELOGW("P2P: peer virtual subnet exhausted");
+      } else {
+        session = AddGatheringSessionLocked(systemlink::p2p::kSubnetPrefix |
+                                            next_peer_host_octet_++);
+      }
     }
-    assigned_ip = systemlink::p2p::kSubnetPrefix | next_peer_host_octet_++;
   }
-
-  uint16_t local_port = 0;
-  auto session =
-      CreateAgentSession(assigned_ip, stun_server, &local_port, enable_upnp);
+  CloseSessions(ended);
   if (!session) {
+    return {};
+  }
+  const uint32_t assigned_ip = session->virtual_ip;
+
+  if (!StartAgent(session, stun_server, enable_upnp)) {
     XELOGE("P2P: failed to create Host ICE agent");
+    DropGatheringSession(session);
     return {};
   }
 
-  {
-    std::unique_lock<std::mutex> lk(session->mutex);
-    session->cv.wait_for(lk, std::chrono::milliseconds(gather_timeout_ms),
-                         [&session]() { return session->gathering_done; });
-  }
-
-  auto agent = session->GetAgent();
+  auto agent = session->WaitForCandidates(gather_timeout_ms);
   if (!agent) {
+    XELOGI("P2P: Host session ended before the offer for peer {}",
+           FormatVirtualIp(assigned_ip));
     return {};
   }
 
   char sdp_buf[JUICE_MAX_SDP_STRING_LEN] = {};
   if (juice_get_local_description(agent.get(), sdp_buf, sizeof(sdp_buf)) !=
       JUICE_ERR_SUCCESS) {
-    session->ResetAgent();
+    DropGatheringSession(session);
     return {};
   }
 
   systemlink::p2p::IceDescription desc;
   if (!systemlink::p2p::ParseSdp(sdp_buf, &desc)) {
-    session->ResetAgent();
+    DropGatheringSession(session);
     return {};
   }
   desc.is_answer = false;
   desc.virtual_ip = assigned_ip;
 
-  uint16_t inject_port = local_port;
+  uint16_t inject_port = session->local_udp_port;
   if (inject_port == 0) {
     for (const auto& c : desc.candidates) {
       if (c.type == systemlink::p2p::CandidateType::Host && c.port != 0) {
@@ -643,14 +714,12 @@ std::string P2pManager::CreateHostOffer(const std::string& stun_server,
 
   const std::string invite = systemlink::p2p::EncodeInvite(desc);
   if (invite.empty()) {
-    session->ResetAgent();
+    DropGatheringSession(session);
     return {};
   }
 
-  {
-    std::lock_guard<std::mutex> lock(peers_mutex_);
-    peers_.push_back(session);
-    last_invite_ = invite;
+  if (!PublishSession(session, invite)) {
+    return {};
   }
   if (assigned_peer_ip_out) {
     *assigned_peer_ip_out = assigned_ip;
@@ -676,7 +745,8 @@ bool P2pManager::ApplyPeerAnswer(const std::string& answer_invite) {
         break;
       }
     }
-    if (!target) {
+    // Only an answer that names no peer is of whoever waits for one.
+    if (!target && desc.virtual_ip == 0) {
       for (const auto& p : peers_) {
         std::lock_guard<std::mutex> sl(p->mutex);
         if (!p->answer_applied) {
@@ -721,12 +791,6 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
     return {};
   }
 
-  EnsureReaperThread();
-  if (!EnsureInjectorSocket()) {
-    return {};
-  }
-
-  port_offset_.store(systemlink::p2p::ClampPortOffset(port_offset));
   const uint32_t my_vip =
       systemlink::p2p::IsP2pSubnet(remote_desc.virtual_ip) &&
               remote_desc.virtual_ip != systemlink::p2p::kHostVirtualIp
@@ -734,60 +798,51 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
           : (systemlink::p2p::kSubnetPrefix | 2u);
 
   // Reset previous Client/Host sessions cleanly via async reaper.
+  std::shared_ptr<PeerSession> session;
+  std::vector<std::shared_ptr<PeerSession>> ended;
   {
-    std::vector<std::shared_ptr<PeerSession>> old_peers;
-    {
-      std::lock_guard<std::mutex> lock(peers_mutex_);
-      old_peers.swap(peers_);
-      last_invite_.clear();
+    std::lock_guard<std::mutex> lock(peers_mutex_);
+    if (!EnsureInjectorSocket()) {
+      return {};
     }
-    for (auto& p : old_peers) {
-      p->ResetAgent();
-    }
+    port_offset_.store(systemlink::p2p::ClampPortOffset(port_offset));
+    ended = TakeSessionsLocked();
+    role_.store(P2pRole::Client);
+    local_virtual_ip_.store(my_vip);
+    active_.store(true);
+    session = AddGatheringSessionLocked(systemlink::p2p::kHostVirtualIp);
   }
-
-  role_.store(P2pRole::Client);
-  local_virtual_ip_.store(my_vip);
-  active_.store(true);
+  CloseSessions(ended);
 
   const std::string remote_sdp = systemlink::p2p::BuildSdp(remote_desc);
-  uint16_t local_port = 0;
-  auto session = CreateAgentSession(systemlink::p2p::kHostVirtualIp,
-                                    stun_server, &local_port, enable_upnp,
-                                    remote_sdp);
-  auto agent = session ? session->GetAgent() : nullptr;
-  if (!session || !agent) {
+  if (!StartAgent(session, stun_server, enable_upnp, remote_sdp)) {
     XELOGE("P2P: failed to create Client ICE agent");
-    ResetSession();
+    EndSession(session);
     return {};
   }
 
-  {
-    std::unique_lock<std::mutex> lk(session->mutex);
-    session->cv.wait_for(lk, std::chrono::milliseconds(gather_timeout_ms),
-                         [&session]() { return session->gathering_done; });
+  auto agent = session->WaitForCandidates(gather_timeout_ms);
+  if (!agent) {
+    XELOGI("P2P: Client session ended before its answer");
+    return {};
   }
 
   char local_sdp_buf[JUICE_MAX_SDP_STRING_LEN] = {};
   if (juice_get_local_description(agent.get(), local_sdp_buf,
                                   sizeof(local_sdp_buf)) != JUICE_ERR_SUCCESS) {
-    session->ResetAgent();
-    agent.reset();
-    ResetSession();
+    EndSession(session);
     return {};
   }
 
   systemlink::p2p::IceDescription local_desc;
   if (!systemlink::p2p::ParseSdp(local_sdp_buf, &local_desc)) {
-    session->ResetAgent();
-    agent.reset();
-    ResetSession();
+    EndSession(session);
     return {};
   }
   local_desc.is_answer = true;
   local_desc.virtual_ip = my_vip;
 
-  uint16_t inject_port = local_port;
+  uint16_t inject_port = session->local_udp_port;
   if (inject_port == 0) {
     for (const auto& c : local_desc.candidates) {
       if (c.type == systemlink::p2p::CandidateType::Host && c.port != 0) {
@@ -801,16 +856,12 @@ std::string P2pManager::AcceptHostOffer(const std::string& offer_invite,
 
   const std::string answer = systemlink::p2p::EncodeInvite(local_desc);
   if (answer.empty()) {
-    session->ResetAgent();
-    agent.reset();
-    ResetSession();
+    EndSession(session);
     return {};
   }
 
-  {
-    std::lock_guard<std::mutex> lock(peers_mutex_);
-    peers_.push_back(session);
-    last_invite_ = answer;
+  if (!PublishSession(session, answer)) {
+    return {};
   }
   XELOGI("P2P: Client joined as {} ({} local candidate(s))",
          FormatVirtualIp(my_vip), local_desc.candidates.size());
@@ -844,28 +895,30 @@ bool P2pManager::RemovePeer(uint32_t peer_virtual_ip) {
   if (!removed) {
     return false;
   }
-  removed->ResetAgent();
+  removed->Close();
   return true;
 }
 
-void P2pManager::ResetSession() {
-  active_.store(false);
-  role_.store(P2pRole::None);
-  local_virtual_ip_.store(0);
+void P2pManager::ResetSession() { EndSession(nullptr); }
 
-  std::vector<std::shared_ptr<PeerSession>> to_destroy;
+void P2pManager::EndSession(
+    const std::shared_ptr<PeerSession>& only_if_gathering) {
+  std::vector<std::shared_ptr<PeerSession>> ended;
   {
     std::lock_guard<std::mutex> lock(peers_mutex_);
-    to_destroy.swap(peers_);
-    last_invite_.clear();
+    if (only_if_gathering &&
+        std::find(gathering_.begin(), gathering_.end(), only_if_gathering) ==
+            gathering_.end()) {
+      return;
+    }
+    active_.store(false);
+    role_.store(P2pRole::None);
+    local_virtual_ip_.store(0);
+    ended = TakeSessionsLocked();
     next_peer_host_octet_ = 2;
+    CloseInjectorSocket();
   }
-  for (auto& p : to_destroy) {
-    p->ResetAgent();
-  }
-  to_destroy.clear();
-  StopReaperThread();
-  CloseInjectorSocket();
+  CloseSessions(ended);
 }
 
 void P2pManager::Shutdown() {

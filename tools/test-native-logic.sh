@@ -558,6 +558,21 @@ fi
 "${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v060_connected_datagram_test.cc" \
     -o "$build/v060_connected_datagram_test"
 "$build/v060_connected_datagram_test"
+# v0.6.1: what still arrives for System Link after its title ended doesn't take the
+# console back into the room it left, over the production systemlink.cc.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v061_systemlink_shutdown_test.cc" \
+    -o "$build/v061_systemlink_shutdown_test"
+"$build/v061_systemlink_shutdown_test"
+# v0.6.1: nor does a QoS lookup of that title, through the production xam_net.cc.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v061_qos_lookup_shutdown_test.cc" \
+    "$cpp/xenia/src/xenia/base/string.cc" \
+    "$cpp/xenia/src/xenia/base/utf8.cc" \
+    -o "$build/v061_qos_lookup_shutdown_test"
+"$build/v061_qos_lookup_shutdown_test"
+# v0.6.1: a NAT probe under way when the title ends doesn't get the router back.
+"${cxx[@]}" "${flags[@]}" -w -DFMT_HEADER_ONLY -pthread "$test/v061_nat_shutdown_test.cc" \
+    -o "$build/v061_nat_shutdown_test"
+"$build/v061_nat_shutdown_test"
 # v0.6.0: the round trip to each P2P peer in the status the app reads, between two
 # production managers over libjuice on the loopback network.
 juice="$cpp/xenia/third_party/libjuice"

@@ -274,6 +274,14 @@ class XSession : public XObject {
 
   bool IsJoinInProgressBlocked() const;
 
+  // Whether |xuid| is a member, which it is again if it had left a game that
+  // is still on.
+  bool KeepMember(uint64_t xuid);
+  void FreeSlot(const XSESSION_MEMBER& member);
+  // Lets go of who left an arbitrated game before its end.
+  void ReleaseZombies();
+  void ReportDepartures(const std::vector<xe::be<uint64_t>>& xuids);
+
   void UpdateGameMode();
 
   // False if |free_space| can't hold what |result| would point at.

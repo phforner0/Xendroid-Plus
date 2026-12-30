@@ -394,8 +394,7 @@ X_RESULT XSession::JoinSession(XGI_SESSION_MANAGE* data) {
 
       assert_true(IsValidXUID(xuid_online));
 
-      if (local_members_.contains(xuid_online) ||
-          remote_members_.contains(xuid_online)) {
+      if (KeepMember(xuid_online)) {
         continue;
       }
 
@@ -435,8 +434,7 @@ X_RESULT XSession::JoinSession(XGI_SESSION_MANAGE* data) {
         return X_ONLINE_E_SESSION_JOIN_ILLEGAL;
       }
 
-      if (remote_members_.contains(member_xuid) ||
-          local_members_.contains(member_xuid)) {
+      if (KeepMember(member_xuid)) {
         continue;
       }
 
@@ -505,6 +503,71 @@ X_RESULT XSession::JoinSession(XGI_SESSION_MANAGE* data) {
   // XamUserAddRecentPlayer -> XPresenceSubscribe
 
   return X_ERROR_SUCCESS;
+}
+
+bool XSession::KeepMember(uint64_t xuid) {
+  for (auto* members : {&local_members_, &remote_members_}) {
+    if (const auto it = members->find(xuid); it != members->end()) {
+      it->second.Flags =
+          it->second.Flags & ~static_cast<uint32_t>(MEMBER_FLAGS::ZOMBIE);
+      return true;
+    }
+  }
+  return false;
+}
+
+void XSession::FreeSlot(const XSESSION_MEMBER& member) {
+  if (member.IsPrivate()) {
+    // Removing a private member when already at max available slots
+    if (local_details_.AvailablePrivateSlots ==
+        local_details_.MaxPrivateSlots) {
+      XELOGW("FreeSlot: AvailablePrivateSlots already at MaxPrivateSlots");
+    }
+
+    local_details_.AvailablePrivateSlots =
+        std::min<int32_t>(local_details_.MaxPrivateSlots,
+                          local_details_.AvailablePrivateSlots + 1);
+  } else {
+    // Removing a public member when already at max available slots
+    if (local_details_.AvailablePublicSlots == local_details_.MaxPublicSlots) {
+      XELOGW("FreeSlot: AvailablePublicSlots already at MaxPublicSlots");
+    }
+
+    local_details_.AvailablePublicSlots =
+        std::min<int32_t>(local_details_.MaxPublicSlots,
+                          local_details_.AvailablePublicSlots + 1);
+  }
+}
+
+void XSession::ReleaseZombies() {
+  std::vector<xe::be<uint64_t>> xuids{};
+  for (auto* members : {&local_members_, &remote_members_}) {
+    std::erase_if(*members, [&](const auto& entry) {
+      const auto& [xuid, member] = entry;
+      if (!member.IsZombie()) {
+        return false;
+      }
+      FreeSlot(member);
+      xuids.push_back(xuid);
+      return true;
+    });
+  }
+
+  ReportDepartures(xuids);
+}
+
+void XSession::ReportDepartures(const std::vector<xe::be<uint64_t>>& xuids) {
+  local_details_.ActualMemberCount = GetMembersCount();
+  local_details_.ReturnedMemberCount = GetMembersCount();
+
+  if (!xuids.empty() && IsHost() && IsXboxLiveSession()) {
+    const uint64_t session_id = session_id_;
+    const auto xbox_live_api = kernel_state()->GetXboxLiveAPI();
+
+    kernel_state()->Dispatch([xbox_live_api, session_id, xuids]() {
+      xbox_live_api->SessionLeaveRemote(session_id, xuids);
+    });
+  }
 }
 
 X_RESULT XSession::LeaveSession(XGI_SESSION_MANAGE* data) {
@@ -582,34 +645,13 @@ X_RESULT XSession::LeaveSession(XGI_SESSION_MANAGE* data) {
       }
     }
 
-    // Keep arbitrated session members as zombies for stats reporting without
-    // freeing slots prematurely (otherwise GetMembersCount() invariant breaks).
-    if (is_arbitrated) {
+    // Statistics can still be written for who leaves once an arbitrated game is
+    // registered, so EndSession is what lets them go, and frees their slots.
+    if (is_arbitrated &&
+        local_details_.eState.get() != XSESSION_STATE::LOBBY) {
       member->SetZombie();
     } else {
-      if (member->IsPrivate()) {
-        // Removing a private member when already at max available slots
-        if (local_details_.AvailablePrivateSlots ==
-            local_details_.MaxPrivateSlots) {
-          XELOGW(
-              "LeaveSession: AvailablePrivateSlots already at MaxPrivateSlots");
-        }
-
-        local_details_.AvailablePrivateSlots =
-            std::min<int32_t>(local_details_.MaxPrivateSlots,
-                              local_details_.AvailablePrivateSlots + 1);
-      } else {
-        // Removing a public member when already at max available slots
-        if (local_details_.AvailablePublicSlots ==
-            local_details_.MaxPublicSlots) {
-          XELOGW(
-              "LeaveSession: AvailablePublicSlots already at MaxPublicSlots");
-        }
-
-        local_details_.AvailablePublicSlots =
-            std::min<int32_t>(local_details_.MaxPublicSlots,
-                              local_details_.AvailablePublicSlots + 1);
-      }
+      FreeSlot(*member);
     }
 
     if (!member->IsZombie()) {
@@ -632,17 +674,7 @@ X_RESULT XSession::LeaveSession(XGI_SESSION_MANAGE* data) {
     }
   }
 
-  local_details_.ActualMemberCount = GetMembersCount();
-  local_details_.ReturnedMemberCount = GetMembersCount();
-
-  if (!xuids.empty() && IsHost() && IsXboxLiveSession()) {
-    const uint64_t session_id = session_id_;
-    const auto xbox_live_api = kernel_state()->GetXboxLiveAPI();
-
-    kernel_state()->Dispatch([xbox_live_api, session_id, xuids]() {
-      xbox_live_api->SessionLeaveRemote(session_id, xuids);
-    });
-  }
+  ReportDepartures(xuids);
 
   return X_ERROR_SUCCESS;
 }
@@ -876,12 +908,13 @@ X_RESULT XSession::RegisterArbitration(XGI_SESSION_ARBITRATION* data) {
     return X_ONLINE_E_SESSION_WRONG_STATE;
   }
 
+  // Address 0 translates to a host pointer that isn't null.
+  if (!data->results_ptr) {
+    return X_E_INVALIDARG;
+  }
   XSESSION_REGISTRATION_RESULTS* results_ptr =
       kernel_state_->memory()->TranslateVirtual<XSESSION_REGISTRATION_RESULTS*>(
           data->results_ptr);
-  if (!results_ptr) {
-    return X_E_INVALIDARG;
-  }
 
   const auto result =
       kernel_state()->GetXboxLiveAPI()->XSessionArbitration(session_id_);
@@ -1252,6 +1285,7 @@ X_RESULT XSession::EndSession(XGI_SESSION_STATE* state) {
   // Reset the session to the lobby once reporting is done, so it can be started
   // again.
   local_details_.eState = XSESSION_STATE::LOBBY;
+  ReleaseZombies();
 
   return X_ERROR_SUCCESS;
 }

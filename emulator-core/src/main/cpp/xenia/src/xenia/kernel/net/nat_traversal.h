@@ -102,6 +102,10 @@ class NatTraversalService {
   NatTraversalService() = default;
   ~NatTraversalService();
 
+  // What Shutdown waits for. Begin fails once it was called.
+  bool BeginAsyncOp();
+  void EndAsyncOp();
+
   mutable std::mutex mutex_;
   uint16_t port_offset_ = 0;
   stun::ProbeResult last_stun_;

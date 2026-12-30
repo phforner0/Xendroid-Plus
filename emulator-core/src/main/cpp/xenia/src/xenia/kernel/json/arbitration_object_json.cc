@@ -40,12 +40,8 @@ bool ArbitrationObjectJSON::Deserialize(const rapidjson::Value& obj) {
       machine.player_count = players.Size();
 
       for (const auto& player : players) {
-        xe::be<uint64_t> xuid = string_util::from_string<uint64_t>(
-            player["xuid"].GetString(), true);
-
-        xuid = xe::byte_swap(xuid);
-
-        machine.xuids.push_back(xuid);
+        machine.xuids.push_back(string_util::from_string<uint64_t>(
+            player["xuid"].GetString(), true));
       }
 
       machine_info.push_back(machine);

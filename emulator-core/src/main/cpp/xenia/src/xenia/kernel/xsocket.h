@@ -297,6 +297,8 @@ class XSocket : public XObject {
   void MaybeSendHolePunch(uint32_t dst_ipv4_host, uint16_t dst_host_port);
   // The port a peer has guest_port at when it can't have the port itself.
   uint16_t MappedPeerPort(uint16_t guest_port) const;
+  // The host port Bind gives a title's port.
+  uint16_t HostPortToBind(uint16_t guest_port) const;
   net::XboxLiveSendPlan ResolveXboxLiveUdpSendPlan(uint32_t dest_ipv4_host,
                                                    uint16_t guest_dest_port,
                                                    bool consume_dual_send);

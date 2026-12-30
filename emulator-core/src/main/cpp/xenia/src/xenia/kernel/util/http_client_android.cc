@@ -10,6 +10,8 @@
 #include "xenia/kernel/util/http_client_android.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 
@@ -100,7 +102,36 @@ BridgeJniCache& GetBridgeCache() {
 std::atomic<util::NativeWorkerPool*> g_http_pool{nullptr};
 std::atomic<util::NativeWorkerPool*> g_cancel_pool{nullptr};
 std::mutex g_pool_init_mutex;
+// Both under g_pool_init_mutex.
 bool g_shutdown_started = false;
+int g_active_requests = 0;
+std::condition_variable g_request_finished;
+
+// A request that may be in the Java bridge. None starts once Shutdown has.
+class ScopedRequest {
+ public:
+  ScopedRequest() {
+    std::lock_guard<std::mutex> lock(g_pool_init_mutex);
+    started_ = !g_shutdown_started;
+    if (started_) {
+      ++g_active_requests;
+    }
+  }
+  ~ScopedRequest() {
+    if (started_) {
+      std::lock_guard<std::mutex> lock(g_pool_init_mutex);
+      --g_active_requests;
+      g_request_finished.notify_all();
+    }
+  }
+  ScopedRequest(const ScopedRequest&) = delete;
+  ScopedRequest& operator=(const ScopedRequest&) = delete;
+
+  explicit operator bool() const { return started_; }
+
+ private:
+  bool started_ = false;
+};
 
 bool ClearException(JNIEnv* env);
 bool EnsureBridgeInit(JNIEnv* env);
@@ -152,6 +183,10 @@ auto RunOnHttpPool(Fn&& fn, FallbackFn&& fallback) {
   }
   return pool->RunOrFallback(
       [fn = std::forward<Fn>(fn), fallback]() mutable {
+        const ScopedRequest request;
+        if (!request) {
+          return fallback();
+        }
         ScopedJniEnv jni;
         if (!jni || !EnsureBridgeInit(jni.get())) {
           return fallback();
@@ -595,11 +630,9 @@ std::vector<HttpResponse> HttpClient::GetMulti(
       unavailable);
 }
 
-void HttpClient::CancelAll() {
-  auto* cancel_pool = GetOrCreatePool(g_cancel_pool, 1, "XeniaHttpCancel");
-  if (!cancel_pool) {
-    return;
-  }
+namespace {
+
+void CancelRequests(util::NativeWorkerPool* cancel_pool) {
   cancel_pool->RunVoid([]() {
     ScopedJniEnv jni;
     if (!jni || !EnsureBridgeInit(jni.get())) {
@@ -619,12 +652,31 @@ void HttpClient::CancelAll() {
   });
 }
 
-void HttpClient::Shutdown() {
-  {
-    std::lock_guard<std::mutex> lock(g_pool_init_mutex);
-    g_shutdown_started = true;
+}  // namespace
+
+void HttpClient::CancelAll() {
+  if (auto* cancel_pool =
+          GetOrCreatePool(g_cancel_pool, 1, "XeniaHttpCancel")) {
+    CancelRequests(cancel_pool);
   }
-  CancelAll();
+}
+
+void HttpClient::Shutdown() {
+  // There are no new pools once the shutdown starts.
+  auto* const canceller = GetOrCreatePool(g_cancel_pool, 1, "XeniaHttpCancel");
+  {
+    std::unique_lock<std::mutex> lock(g_pool_init_mutex);
+    g_shutdown_started = true;
+    // A cancel misses the requests that are still on their way to the
+    // dispatcher, so it is repeated until all are out.
+    while (canceller && g_active_requests) {
+      lock.unlock();
+      CancelRequests(canceller);
+      lock.lock();
+      g_request_finished.wait_for(lock, std::chrono::milliseconds(50),
+                                  []() { return !g_active_requests; });
+    }
+  }
   if (auto* http_pool = g_http_pool.load(std::memory_order_acquire)) {
     http_pool->Shutdown();
   }

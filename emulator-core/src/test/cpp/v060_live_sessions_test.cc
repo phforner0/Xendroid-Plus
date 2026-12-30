@@ -32,16 +32,26 @@
 #include <vector>
 
 #include "v060_test_guest_memory.h"
+#if !defined(__ANDROID__)
+#include "v061_fake_jni.h"
+#endif
 #include "xenia/kernel/XLiveAPI.h"
 #include "xenia/kernel/util/http_client_android.h"
+#include "xenia/kernel/util/jni_worker_pool.h"
 #include "xenia/kernel/util/network_adapter_manager_interface.h"
 #include "xenia/kernel/util/xex2_info.h"
 #include "xenia/kernel/xsession.h"
+#include "xenia/vfs/entry.h"
+#include "xenia/vfs/file.h"
 
 // The types around the profile, but not the profile: that one needs its files.
 #define UserProfile XamUserProfile
 #include "xenia/kernel/xam/user_profile.h"
 #undef UserProfile
+namespace xe::kernel::xam {
+class UserProfile;
+}
+#include "xenia/kernel/xam/user_tracker.h"
 
 DEFINE_bool(network_enabled, true, "", "");
 DEFINE_int32(systemlink_port_offset, 0, "", "");
@@ -56,13 +66,20 @@ namespace xe {
 
 namespace ui {
 class ImGuiDrawer;
-enum class HostNotificationMessage : uint32_t { kSessionSlotWarning = 6 };
+enum class HostNotificationMessage : uint32_t {
+  kInviteUnsupported = 5,
+  kSessionSlotWarning = 6
+};
 inline void ShowHostNotification(ImGuiDrawer*, HostNotificationMessage,
                                  const std::string&, const std::string&,
-                                 uint8_t, uint8_t) {}
+                                 uint8_t = 0, uint8_t = 0) {}
 }  // namespace ui
 
 namespace kernel {
+
+struct UserModule {
+  enum ModuleFormat { kModuleFormatUndefined, kModuleFormatXex };
+};
 
 namespace xam {
 // Two consoles take turns being this one.
@@ -79,6 +96,10 @@ class UserProfile {
   std::string name() const { return "Player"; }
   std::u16string GetPresenceString() const { return {}; }
   static bool EffectiveLiveSignin() { return true; }
+  X_INVITE_INFO GetSelfInvite() const { return {}; }
+  void SetSelfInvite(X_INVITE_INFO) {}
+  uint32_t GetLanguage() const { return 1; }
+  uint32_t GetCountry() const { return 1; }
 };
 }  // namespace xam
 
@@ -198,6 +219,8 @@ struct TestUserTracker {
     return {};
   }
   bool LoggedInToLive() const { return true; }
+  uint32_t GetLogonState() const { return 0; }
+  std::vector<xam::TitleInfo> GetPlayedTitles(uint64_t) const { return {}; }
   void RefreshGamerPuid() {}
   void AddDefaultProperties() {}
   uint32_t GetGameTypeValue(uint64_t) const {
@@ -238,10 +261,62 @@ struct TestXamState {
     return GetUserProfileAny(xuid) ? 0 : XUserIndexAny;
   }
   bool IsUserSignedIn(uint32_t index) { return index == 0; }
+  xam::UserProfile* GetUserProfileLive(uint64_t) { return nullptr; }
+  uint32_t GetOnlineSchemaAddress() const { return 0; }
+  struct TestFriendsManager* friends_manager();
 };
 
 struct TestFriendsManager {
+  std::vector<X_ONLINE_FRIEND> friends;
+
   void AddDummyFriends(uint64_t, uint32_t) {}
+  std::optional<X_ONLINE_FRIEND> GetFriendFromIndex(uint64_t,
+                                                    uint32_t index) const {
+    return index < friends.size() ? std::make_optional(friends[index])
+                                  : std::nullopt;
+  }
+  bool IsFriend(uint64_t, uint64_t) const { return false; }
+  std::optional<X_ONLINE_PRESENCE> GetFriendPresence(uint64_t, uint64_t) const {
+    return {};
+  }
+  bool QueryMuteListUser(uint64_t, uint64_t) const { return false; }
+  bool AddMuteListUser(uint64_t, uint64_t) const { return false; }
+  bool RemoveMuteListUser(uint64_t, uint64_t) const { return false; }
+};
+// Everyone is subscribed to, and in the state of the last byte of their XUID.
+struct TestPresenceManager {
+  void Initialize(uint32_t) {}
+  bool IsInitialized() const { return true; }
+  bool Subscribe(uint64_t, uint64_t) const { return true; }
+  bool Unsubscribe(uint64_t, uint64_t) const { return true; }
+  bool IsSubscribed(uint64_t, uint64_t) const { return true; }
+  std::optional<X_ONLINE_PRESENCE> GetSubscription(uint64_t,
+                                                   uint64_t xuid) const {
+    X_ONLINE_PRESENCE presence = {};
+    presence.xuid = xuid;
+    presence.state = uint32_t(xuid & 0xFF);
+    std::memset(&presence.session_id, 0xAB, sizeof(presence.session_id));
+    return presence;
+  }
+  std::unique_ptr<FriendsPresenceObjectJSON> GetFriendsPresence(
+      uint64_t, const std::set<uint64_t>&) const {
+    return std::make_unique<FriendsPresenceObjectJSON>();
+  }
+};
+// No storage: the title's files are not what this is about.
+struct TestFileSystem {
+  vfs::Entry* ResolvePath(std::string_view) { return nullptr; }
+  vfs::Entry* CreatePath(std::string_view, uint32_t) { return nullptr; }
+  template <typename... Args>
+  X_STATUS OpenFile(Args&&...) {
+    return X_STATUS_NO_SUCH_FILE;
+  }
+};
+struct TestXConfig {
+  template <typename T>
+  T ReadSetting(uint16_t, uint16_t) {
+    return {};
+  }
 };
 struct TestXexModule {
   xex2_opt_execution_info info = {};
@@ -250,6 +325,13 @@ struct TestXexModule {
 struct TestUserModule {
   TestXexModule module;
   const TestXexModule* xex_module() const { return &module; }
+  UserModule::ModuleFormat module_format() const {
+    return UserModule::kModuleFormatUndefined;
+  }
+  template <typename T>
+  X_STATUS GetOptHeader(xex2_header_keys, T**) const {
+    return X_STATUS_NOT_FOUND;
+  }
 };
 
 class KernelState {
@@ -264,6 +346,10 @@ class KernelState {
   XLiveAPI* GetXboxLiveAPI() const { return xbox_live_api.get(); }
   TestXamState* xam_state() { return &xam_state_; }
   TestFriendsManager* friends_manager() { return &friends_manager_; }
+  TestPresenceManager* presence_manager() { return &presence_manager_; }
+  TestFileSystem* file_system() { return &file_system_; }
+  TestXConfig* xconfig() { return &xconfig_; }
+  xex2_opt_execution_info* GetExecutionInfo() const { return nullptr; }
   TestUserModule* GetExecutableModule() { return &executable_; }
   void BroadcastNotification(uint32_t, uint32_t) {}
 
@@ -283,21 +369,26 @@ class KernelState {
   Emulator emulator_;
   TestXamState xam_state_;
   TestFriendsManager friends_manager_;
+  TestPresenceManager presence_manager_;
+  TestFileSystem file_system_;
+  TestXConfig xconfig_;
   TestUserModule executable_;
   std::vector<std::function<void()>> dispatched_;
 };
+TestFriendsManager* TestXamState::friends_manager() {
+  return KernelState::shared()->friends_manager();
+}
 KernelState* KernelState::shared() {
   static KernelState state;
   return &state;
 }
 KernelState* kernel_state() { return KernelState::shared(); }
 
-// The client of http_client_android.cc never answers: there is no Java here. The
-// test's server takes its place; the rest of the file is what is in use.
+// The client of http_client_android.cc never answers: there is no Java here, or
+// one without a network. The test's server takes its place; the rest of the file
+// is what is in use.
 struct HostHttpClient {
-#if defined(__ANDROID__)
   static void InitJni(JNIEnv*);
-#endif
   static HttpResponse Get(const std::string&, uint32_t);
   static HttpResponse PostJson(const std::string&, const std::string&);
   static HttpResponse PostBinary(const std::string&, const uint8_t*, size_t);
@@ -312,13 +403,21 @@ struct HostHttpClient {
 }  // namespace kernel
 }  // namespace xe
 
+#define HttpClient HostHttpClient
 #if defined(__ANDROID__)
 JavaVM* g_jvm = nullptr;
-#endif
-#define HttpClient HostHttpClient
 #include "xenia/kernel/util/http_client_android.cc"
+#else
+JavaVM fake_java_vm;
+JavaVM* g_jvm = &fake_java_vm;
+#define __ANDROID__ 1
+#include "xenia/kernel/util/http_client_android.cc"
+#undef __ANDROID__
+#endif
 #undef HttpClient
 
+#include "xenia/base/byte_stream.cc"
+#include "xenia/base/filesystem_wildcard.cc"
 #include "xenia/kernel/XLiveAPI.cpp"
 #include "xenia/kernel/json/arbitration_object_json.cc"
 #include "xenia/kernel/json/base_object_json.cc"
@@ -345,9 +444,36 @@ JavaVM* g_jvm = nullptr;
 #include "xenia/kernel/xam/user_data.cc"
 #include "xenia/kernel/xam/user_property.cc"
 #include "xenia/kernel/xam/user_settings.cc"
+#include "xenia/kernel/xam/unmarshaller/generic_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/schema_in_memory.cc"
+#include "xenia/kernel/xam/unmarshaller/unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xaccount_getuserinfo_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xinvite_send_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xlivebase_task.cc"
+#include "xenia/kernel/xam/unmarshaller/xonline_query_search_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xstorage_delete_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xstorage_download_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xstorage_enumerate_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xstorage_upload_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xstring_verify_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xuser_estimate_rank_for_ratings_unmarshaller.cc"
+#include "xenia/kernel/xam/unmarshaller/xuser_findusers_unmarshaller.cc"
+#include "xenia/kernel/xenumerator.cc"
 #include "xenia/kernel/xsession.cc"
 
+// Last: it has names of its own outside any function.
+#include "xenia/kernel/xam/apps/xlivebase_app.cc"
+
 namespace xe {
+
+namespace vfs {
+Entry* Entry::CreateEntry(const std::string_view, uint32_t) { return nullptr; }
+bool Entry::Delete() { return false; }
+Entry* Entry::IterateChildren(const filesystem::WildcardEngine&, size_t*) {
+  return nullptr;
+}
+}  // namespace vfs
+
 namespace kernel {
 
 XObject::XObject(KernelState* kernel_state, Type type, bool)
@@ -355,6 +481,14 @@ XObject::XObject(KernelState* kernel_state, Type type, bool)
   handles_.push_back(0xF8000010);
 }
 XObject::~XObject() = default;
+// The last one given to the title, which the object table would keep.
+XObject* last_object = nullptr;
+void XObject::Retain() { ++pointer_ref_count_; }
+void XObject::Release() { last_object = this; }
+// No save states here, nor files.
+XObject::XObject(Type type) : XObject(nullptr, type) {}
+bool XObject::SaveObject(ByteStream*) { return false; }
+bool XObject::RestoreObject(ByteStream*) { return false; }
 KernelState* XObject::kernel_state() const { return kernel_state_; }
 Emulator* XObject::emulator() const { return kernel_state_->emulator(); }
 Memory* XObject::memory() const { return kernel_state_->memory(); }
@@ -364,13 +498,28 @@ uint8_t* XObject::CreateNative(uint32_t size) {
 
 namespace xam {
 bool IsXNetInitialized() { return true; }
+// As in app_manager.cc, which brings in every other app.
+App::App(KernelState* kernel_state, uint32_t app_id)
+    : kernel_state_(kernel_state),
+      memory_(kernel_state->memory()),
+      app_id_(app_id) {}
 }  // namespace xam
 
-// Nothing here has System Link on: only what is read of it with it off.
+namespace xboxkrnl {
+bool XexCheckExecutablePrivilege(uint32_t) { return false; }
+}  // namespace xboxkrnl
+
+// Only what is read of it here, off but where a test turns it on.
 namespace systemlink {
-bool Enabled() { return false; }
+bool enabled = false;
+// The questions that start the real one and join its room.
+uint32_t starts = 0;
+bool Enabled() { return enabled; }
 bool P2pActive() { return false; }
-uint32_t LocalAddress() { return 0; }
+uint32_t LocalAddress() {
+  ++starts;
+  return enabled ? 0x0A000002u : 0;
+}
 void MacAddress(uint8_t mac[6]) { std::memset(mac, 0, 6); }
 }  // namespace systemlink
 
@@ -1159,7 +1308,10 @@ void TestSamePublicIpDoesNotWipeOtherMacSession() {
 void TestSessionOpenPrivateSlotsCount() {
   xe::kernel::SessionObjectJSON obj;
   CHECK(obj.BaseObjectJSON::Deserialize(
-      R"({"id":"8000000000000010","openPublicSlotsCount":3,"openPrivateSlotsCount":5})"));
+      R"({"id":"8000000000000010","publicSlotsCount":4,"privateSlotsCount":6,)"
+      R"("openPublicSlotsCount":3,"openPrivateSlotsCount":5})"));
+  CHECK(obj.PublicSlotsCount() == 4);
+  CHECK(obj.PrivateSlotsCount() == 6);
   CHECK(obj.OpenPublicSlotsCount() == 3);
   CHECK(obj.OpenPrivateSlotsCount() == 5);
 }
@@ -1179,10 +1331,14 @@ void TestPresenceLobbyPreservesSlotsInDetails() {
   CHECK(lobby.CreateSession(0, 4, 2, kSquadFlags, 0x100, 0x200) ==
         X_ERROR_SUCCESS);
   kernel_state()->RunDispatched();
+  constexpr uint32_t kSizeAddress = 0x320;
+  *TestMemory()->TranslateVirtual<xe::be<uint32_t>*>(kSizeAddress) =
+      uint32_t(sizeof(XSESSION_LOCAL_DETAILS));
   XGI_SESSION_DETAILS req = {};
-  req.details_buffer_size = kBufferSize;
+  req.details_buffer_size = kSizeAddress;
   req.session_details_ptr = kBuffer;
   CHECK(lobby.GetSessionDetails(&req) == X_ERROR_SUCCESS);
+  CHECK(UntouchedFrom(kBuffer + sizeof(XSESSION_LOCAL_DETAILS)));
   const auto* details =
       TestMemory()->TranslateVirtual<XSESSION_LOCAL_DETAILS*>(kBuffer);
   CHECK(details->MaxPublicSlots == 4);
@@ -1194,14 +1350,390 @@ void TestPresenceLobbyPreservesSlotsInDetails() {
 // Regression: XLiveAPI::GetStatusJson emits valid escaped JSON with config_ready=true.
 void TestStatusJsonEscapedAndConfigReady() {
   PowerOn(kHost);
+  const std::string api_address = cvars::api_address;
+  cvars::api_address = "http://192.0.2.1/\"a\\b\"/";
+  const std::string expected = Live().GetApiAddress();
   const std::string json_str = Live().GetStatusJson();
+  cvars::api_address = api_address;
+  CHECK(expected.find('"') != std::string::npos);
+  CHECK(expected.find('\\') != std::string::npos);
   rapidjson::Document doc;
   doc.Parse(json_str.c_str());
   CHECK(!doc.HasParseError());
   CHECK(doc.IsObject());
+  if (!doc.IsObject()) {
+    return;
+  }
+  CHECK(doc.HasMember("api_address") && doc["api_address"].IsString() &&
+        doc["api_address"].GetString() == expected);
   CHECK(doc.HasMember("config_ready") && doc["config_ready"].IsBool() &&
         doc["config_ready"].GetBool());
 }
+
+// ---- The other players, a page at a time ----
+
+constexpr uint32_t kTask = 0x400, kArguments = 0x500, kValues = 0x800;
+constexpr uint32_t kSizeResult = 0x900, kHandleResult = 0x904;
+constexpr uint32_t kPeers = 0x1000;
+
+// Calls XLiveBase with |arguments|: the addresses of what it is given.
+X_HRESULT CallLiveBase(uint32_t message, std::vector<uint32_t> arguments) {
+  static xam::apps::XLiveBaseApp app(kernel_state());
+  std::memset(TestMemory()->TranslateVirtual(kTask), 0, 0x100);
+  auto* list = TestMemory()->TranslateVirtual<X_ARGUMENT_LIST*>(kArguments);
+  std::memset(list, 0, sizeof(*list));
+  for (size_t i = 0; i < arguments.size(); ++i) {
+    list->entry[i].argument_value_ptr = arguments[i];
+  }
+  list->argument_count = uint32_t(arguments.size());
+  last_object = nullptr;
+  uint32_t extended_error = 0;
+  return app.ExecuteDispatchMessage(message, kTask, kArguments,
+                                    &extended_error);
+}
+// Where the title has |value|.
+uint32_t Value(uint32_t slot, uint32_t value) {
+  *TestMemory()->TranslateVirtual<xe::be<uint32_t>*>(kValues + slot * 4) =
+      value;
+  return kValues + slot * 4;
+}
+
+// What the enumerator the title just got gives it in each call, by XUID.
+template <typename T>
+std::vector<std::vector<uint64_t>> Pages() {
+  auto* const enumerator = static_cast<XEnumerator*>(last_object);
+  const uint32_t size =
+      *TestMemory()->TranslateVirtual<xe::be<uint32_t>*>(kSizeResult);
+  std::vector<uint8_t> buffer(size);
+  std::vector<std::vector<uint64_t>> pages;
+  uint32_t count = 0;
+  while (pages.size() < 100 &&
+         enumerator->WriteItems(buffer.data(), size, &count) ==
+             X_ERROR_SUCCESS) {
+    std::vector<uint64_t>& page = pages.emplace_back();
+    for (uint32_t i = 0; i < count; ++i) {
+      page.push_back(reinterpret_cast<const T*>(buffer.data())[i].xuid);
+    }
+  }
+  return pages;
+}
+
+using XuidPages = std::vector<std::vector<uint64_t>>;
+
+XuidPages PresencePages(uint32_t peers, uint32_t start, uint32_t page_size) {
+  ResetTestMemory();
+  for (uint32_t i = 0; i < peers; ++i) {
+    TestMemory()->TranslateVirtual<xe::be<uint64_t>*>(kPeers)[i] = i + 1;
+  }
+  CHECK(CallLiveBase(0x00058019,
+                     {Value(0, 0), Value(1, peers), kPeers, Value(2, start),
+                      Value(3, page_size), kSizeResult, kHandleResult}) ==
+        X_E_SUCCESS);
+  CHECK(last_object != nullptr);
+  return last_object ? Pages<X_ONLINE_PRESENCE>() : XuidPages{};
+}
+
+// The title asks for its address before the server has told the public one.
+void TestAddressOnXboxLiveWithSystemLinkOn() {
+  KernelState* const state = kernel_state();
+  auto api = std::move(state->xbox_live_api);
+  const auto mode = cvars::network_mode;
+  systemlink::enabled = true;
+  systemlink::starts = 0;
+  XNADDR address = {};
+
+  cvars::network_mode = NETWORK_MODE::XBOXLIVE;
+  XLiveAPI::IpGetConsoleXnAddr(&address);
+  CHECK(systemlink::starts == 0);
+  CHECK(address.ina.s_addr == 0);
+  state->xbox_live_api = std::make_unique<XLiveAPI>();
+  XLiveAPI::IpGetConsoleXnAddr(&address);
+  CHECK(systemlink::starts == 0);
+  CHECK(address.ina.s_addr != htonl(0x0A000002u));
+
+  state->xbox_live_api.reset();
+  cvars::network_mode = NETWORK_MODE::LAN;
+  XLiveAPI::IpGetConsoleXnAddr(&address);
+  CHECK(systemlink::starts == 1);
+  CHECK(address.ina.s_addr == htonl(0x0A000002u));
+
+  systemlink::enabled = false;
+  cvars::network_mode = mode;
+  state->xbox_live_api = std::move(api);
+}
+
+void TestPresenceIsGivenAPageAtATime() {
+  PowerOn(kHost);
+  CHECK((PresencePages(5, 0, 2) == XuidPages{{1, 2}, {3, 4}, {5}}));
+  CHECK((PresencePages(5, 3, 1) == XuidPages{{4}, {5}}));
+  CHECK((PresencePages(3, 0, 0) == XuidPages{{1, 2, 3}}));
+  CHECK((PresencePages(3, 1, 100) == XuidPages{{2, 3}}));
+  CHECK(PresencePages(3, 3, 2).empty());
+  CHECK(CallLiveBase(0x00058019,
+                     {Value(0, 0), Value(1, 3), kPeers, Value(2, 4),
+                      Value(3, 2), kSizeResult, kHandleResult}) ==
+        X_E_INVALIDARG);
+}
+
+XuidPages FriendPages(uint32_t start, uint32_t page_size) {
+  ResetTestMemory();
+  CHECK(CallLiveBase(0x00058020, {Value(0, 0), Value(1, start),
+                                  Value(2, page_size), kSizeResult,
+                                  kHandleResult}) == X_E_SUCCESS);
+  CHECK(last_object != nullptr);
+  return last_object ? Pages<X_ONLINE_FRIEND>() : XuidPages{};
+}
+
+void TestFriendsAreGivenAPageAtATime() {
+  PowerOn(kHost);
+  auto& friends = kernel_state()->friends_manager()->friends;
+  for (uint64_t xuid = 1; xuid <= 5; ++xuid) {
+    friends.emplace_back().xuid = xuid;
+  }
+  CHECK((FriendPages(0, 2) == XuidPages{{1, 2}, {3, 4}, {5}}));
+  CHECK((FriendPages(3, 1) == XuidPages{{4}, {5}}));
+  CHECK((FriendPages(0, 100) == XuidPages{{1, 2, 3, 4, 5}}));
+  CHECK(FriendPages(5, 2).empty());
+  friends.clear();
+}
+
+// A title that wants only the state, or only the session, gives no address for
+// the other.
+void TestPresenceStateWithoutAnAddress() {
+  PowerOn(kHost);
+  constexpr uint32_t kState = 0x910, kSession = 0x920;
+  const auto ask = [](uint32_t state, uint32_t session) {
+    ResetTestMemory();
+    *TestMemory()->TranslateVirtual<xe::be<uint64_t>*>(kPeers) = 0x42;
+    CHECK(CallLiveBase(0x0005801C, {kPeers, state, session}) == X_E_SUCCESS);
+    CHECK(test_guest_memory[0] == 0xCD && test_guest_memory[7] == 0xCD);
+  };
+  const auto state = [] {
+    return TestMemory()->TranslateVirtual<xe::be<uint32_t>*>(kState)->get();
+  };
+  ask(kState, kSession);
+  CHECK(state() == 0x42 && test_guest_memory[kSession] == 0xAB);
+  ask(kState, 0);
+  CHECK(state() == 0x42 && test_guest_memory[kSession] == 0xCD);
+  ask(0, kSession);
+  CHECK(state() == 0xCDCDCDCD && test_guest_memory[kSession] == 0xAB);
+}
+
+// ---- Registering a ranked session ----
+
+void TestArbitrationInTheTitlesMemory() {
+  {
+    std::lock_guard<std::mutex> lock(server.mutex);
+    server.answers.clear();
+    server.sessions.clear();
+  }
+  ResetTestMemory();
+  PowerOn(kHost);
+  XSession session(kernel_state());
+  CHECK(session.CreateSession(0, 2, 1,
+                              HOST | PRESENCE | STATS | MATCHMAKING |
+                                  PEER_NETWORK | ARBITRATION,
+                              0x100, 0x200) == X_ERROR_SUCCESS);
+  kernel_state()->RunDispatched();
+  Answer(fmt::format("GET {}/{:016x}/arbitration", kSessionsPath,
+                     session.GetSessionID()),
+         200,
+         R"({"totalPlayers":2,"machines":[{"id":"0011223344556677",)"
+         R"("players":[{"xuid":"0009000000000A01"},)"
+         R"({"xuid":"0009000000000B02"}]}]})");
+
+  // Address 0 is no place for the results, though it translates to one.
+  XGI_SESSION_ARBITRATION request = {};
+  CHECK(session.RegisterArbitration(&request) == X_E_INVALIDARG);
+  CHECK(test_guest_memory[0] == 0xCD && test_guest_memory[7] == 0xCD);
+
+  request.results_ptr = 0x340;
+  CHECK(session.RegisterArbitration(&request) == X_ERROR_SUCCESS);
+  const auto* results =
+      TestMemory()->TranslateVirtual<XSESSION_REGISTRATION_RESULTS*>(0x340);
+  CHECK(results->registrants_count == 1);
+  const auto* machine = TestMemory()->TranslateVirtual<XSESSION_REGISTRANT*>(
+      results->registrants_ptr);
+  CHECK(machine->num_users == 2);
+  constexpr uint8_t kMachine[] = {0x00, 0x11, 0x22, 0x33,
+                                  0x44, 0x55, 0x66, 0x77};
+  CHECK(!std::memcmp(&machine->machine_id, kMachine, sizeof(kMachine)));
+  constexpr uint8_t kXuids[] = {0, 9, 0, 0, 0, 0, 0x0A, 0x01,
+                                0, 9, 0, 0, 0, 0, 0x0B, 0x02};
+  CHECK(!std::memcmp(TestMemory()->TranslateVirtual(machine->users_ptr), kXuids,
+                     sizeof(kXuids)));
+}
+
+// ---- Who leaves a ranked session ----
+
+constexpr uint64_t kPlayer = 0x0009000000000B01;
+constexpr uint64_t kOtherPlayer = 0x0009000000000B02;
+
+struct RankedRoom {
+  explicit RankedRoom(uint32_t flags = HOST | PRESENCE | STATS | MATCHMAKING |
+                                       PEER_NETWORK | ARBITRATION) {
+    {
+      std::lock_guard<std::mutex> lock(server.mutex);
+      server.answers.clear();
+      server.sessions.clear();
+    }
+    ResetTestMemory();
+    PowerOn(kHost);
+    CHECK(session.CreateSession(0, 2, 1, flags, 0x100, 0x200) ==
+          X_ERROR_SUCCESS);
+    kernel_state()->RunDispatched();
+  }
+
+  XGI_SESSION_MANAGE Players(uint64_t xuid, bool is_private) {
+    *TestMemory()->TranslateVirtual<xe::be<uint64_t>*>(0x300) = xuid;
+    *TestMemory()->TranslateVirtual<xe::be<uint32_t>*>(0x320) = is_private;
+    XGI_SESSION_MANAGE request = {};
+    request.array_count = 1;
+    request.xuid_array_ptr = 0x300;
+    request.private_slots_array_ptr = 0x320;
+    return request;
+  }
+  void Join(uint64_t xuid, bool is_private = false) {
+    XGI_SESSION_MANAGE request = Players(xuid, is_private);
+    CHECK(session.JoinSession(&request) == X_ERROR_SUCCESS);
+    kernel_state()->RunDispatched();
+  }
+  void Leave(uint64_t xuid) {
+    XGI_SESSION_MANAGE request = Players(xuid, false);
+    CHECK(session.LeaveSession(&request) == X_ERROR_SUCCESS);
+    kernel_state()->RunDispatched();
+  }
+  void Register() {
+    XGI_SESSION_ARBITRATION request = {};
+    request.results_ptr = 0x340;
+    CHECK(session.RegisterArbitration(&request) == X_ERROR_SUCCESS);
+  }
+  void Start() {
+    XGI_SESSION_STATE request = {};
+    CHECK(session.StartSession(&request) == X_ERROR_SUCCESS);
+  }
+  void End() {
+    XGI_SESSION_STATE request = {};
+    CHECK(session.EndSession(&request) == X_ERROR_SUCCESS);
+    kernel_state()->RunDispatched();
+  }
+
+  // The members, and the slots left to the public and to the invited.
+  bool Has(uint32_t members, uint32_t public_slots, uint32_t private_slots) {
+    XGI_SESSION_DETAILS request = {};
+    request.details_buffer_size = kBufferSize;
+    request.session_details_ptr = kBuffer;
+    *TestMemory()->TranslateVirtual<xe::be<uint32_t>*>(kBufferSize) =
+        kBufferSize;
+    CHECK(session.GetSessionDetails(&request) == X_ERROR_SUCCESS);
+    const auto* details =
+        TestMemory()->TranslateVirtual<XSESSION_LOCAL_DETAILS*>(kBuffer);
+    return details->ActualMemberCount == members &&
+           details->AvailablePublicSlots == public_slots &&
+           details->AvailablePrivateSlots == private_slots;
+  }
+  // The server heard of |count| departures.
+  bool Told(size_t count) {
+    return server.Count(fmt::format("POST title/{:08X}/sessions/{:016x}/leave",
+                                    kTitleId, session.GetSessionID())) == count;
+  }
+
+  XSession session{kernel_state()};
+};
+
+// Before the game there are no statistics to keep someone for.
+void TestLeavingTheLobbyOfARankedSession() {
+  RankedRoom room;
+  for (int i = 0; i < 3; ++i) {
+    room.Join(kPlayer);
+    room.Join(kOtherPlayer, true);
+    CHECK(room.Has(2, 1, 0));
+    room.Leave(kPlayer);
+    CHECK(room.Has(1, 2, 0));
+    room.Leave(kOtherPlayer);
+    CHECK(room.Has(0, 2, 1));
+  }
+  CHECK(room.Told(6));
+}
+
+// During it they are kept, slot and all, until its results are in.
+void TestLeavingARankedGame() {
+  RankedRoom room;
+  room.Join(kPlayer);
+  room.Join(kOtherPlayer, true);
+  room.Register();
+  room.Leave(kPlayer);
+  CHECK(room.Has(2, 1, 0));
+  room.Start();
+  room.Leave(kOtherPlayer);
+  room.Leave(kOtherPlayer);
+  // No one can take a slot of a ranked game that started.
+  CHECK(room.Has(2, 0, 0));
+  CHECK(room.Told(0));
+  room.End();
+  CHECK(room.Has(0, 2, 1));
+  CHECK(room.Told(1));
+  room.Join(kPlayer);
+  CHECK(room.Has(1, 1, 1));
+}
+
+// Who came back is not one of those the end of the game lets go.
+void TestComingBackToARankedGame() {
+  RankedRoom room;
+  room.Join(kPlayer);
+  room.Register();
+  room.Leave(kPlayer);
+  room.Join(kPlayer);
+  CHECK(room.Has(1, 1, 1));
+  room.Start();
+  room.End();
+  CHECK(room.Has(1, 1, 1));
+  CHECK(room.Told(0));
+}
+
+void TestLeavingAGameThatIsNotRanked() {
+  RankedRoom room(HOST | PRESENCE | STATS | MATCHMAKING | PEER_NETWORK);
+  room.Join(kPlayer);
+  room.Start();
+  room.Leave(kPlayer);
+  CHECK(room.Has(0, 2, 1));
+  CHECK(room.Told(1));
+}
+
+#if !defined(__ANDROID__)
+// Closing the app doesn't wait for a server that doesn't answer, not even for the
+// requests that were about to go out, and nothing goes out afterwards.
+void TestShutdownDoesNotWaitForTheNetwork() {
+  constexpr int kWorkers = 4;
+  FakeJavaNetwork& network = fake_java_network;
+  network.time_to_dispatcher = 200ms;
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kWorkers + 3; ++i) {
+    threads.emplace_back([] { HostHttpClient::Delete("http://192.0.2.1/"); });
+  }
+  {
+    std::unique_lock<std::mutex> lock(network.mutex);
+    CHECK(network.changed.wait_for(lock, 5s,
+                                   [&] { return network.inside == kWorkers; }));
+  }
+  // The others get in the queue behind them.
+  std::this_thread::sleep_for(50ms);
+
+  const auto start = std::chrono::steady_clock::now();
+  HostHttpClient::Shutdown();
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  CHECK(std::chrono::steady_clock::now() - start < 2s);
+  CHECK(HostHttpClient::Get("http://192.0.2.1/", 0).has_error());
+  CHECK(!HostHttpClient::Heartbeat("http://192.0.2.1/"));
+  HostHttpClient::CancelAll();
+  HostHttpClient::Shutdown();
+  std::lock_guard<std::mutex> lock(network.mutex);
+  CHECK(network.started == kWorkers);
+  CHECK(network.inside == 0);
+}
+#endif
 
 }  // namespace
 
@@ -1222,6 +1754,18 @@ int main() {
   TestSessionOpenPrivateSlotsCount();
   TestPresenceLobbyPreservesSlotsInDetails();
   TestStatusJsonEscapedAndConfigReady();
+  TestAddressOnXboxLiveWithSystemLinkOn();
+  TestPresenceIsGivenAPageAtATime();
+  TestFriendsAreGivenAPageAtATime();
+  TestPresenceStateWithoutAnAddress();
+  TestArbitrationInTheTitlesMemory();
+  TestLeavingTheLobbyOfARankedSession();
+  TestLeavingARankedGame();
+  TestComingBackToARankedGame();
+  TestLeavingAGameThatIsNotRanked();
+#if !defined(__ANDROID__)
+  TestShutdownDoesNotWaitForTheNetwork();
+#endif
   kernel_state()->xbox_live_api.reset();
   if (failures) {
     std::fprintf(stderr, "falhas: %d\n", failures);

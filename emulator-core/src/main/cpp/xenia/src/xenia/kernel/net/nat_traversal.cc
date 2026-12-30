@@ -176,7 +176,13 @@ std::string NatTraversalService::ProbeNatWithUpnpJson(
     effective_local_v4 = DetectDefaultOutboundIpv4();
   }
 
-  if (check_upnp) {
+  // Shutdown waits for the search, and none starts after it: the router would be
+  // back with no one left to let go of it.
+  if (check_upnp && BeginAsyncOp()) {
+    struct ScopeGuard {
+      NatTraversalService* svc;
+      ~ScopeGuard() { svc->EndAsyncOp(); }
+    } guard{this};
     std::lock_guard<std::mutex> dlock(upnp_discover_mutex_);
     const auto st = upnp_.status();
     if (st == IgdStatus::NotSearched || st == IgdStatus::NoIgd ||
@@ -260,6 +266,25 @@ bool NatTraversalService::EnsureUpnpMapping(
   return ok;
 }
 
+bool NatTraversalService::BeginAsyncOp() {
+  std::lock_guard<std::mutex> alk(async_mutex_);
+  if (shutting_down_.load()) {
+    return false;
+  }
+  ++active_async_ops_;
+  return true;
+}
+
+void NatTraversalService::EndAsyncOp() {
+  {
+    std::lock_guard<std::mutex> alk(async_mutex_);
+    if (active_async_ops_ > 0) {
+      --active_async_ops_;
+    }
+  }
+  async_cv_.notify_all();
+}
+
 bool NatTraversalService::RemoveUpnpMapping(uint16_t external_port,
                                             const std::string& protocol) {
   return upnp_.RemovePortMapping(external_port, protocol);
@@ -270,29 +295,14 @@ void NatTraversalService::EnsureUpnpMappingAsync(
     const std::string& local_v6, const std::string& protocol,
     std::function<void(bool, uint16_t)> on_done,
     uint16_t preferred_external_port) {
-  if (internal_port == 0 || shutting_down_.load()) {
+  if (internal_port == 0 || !BeginAsyncOp()) {
     return;
-  }
-  {
-    std::lock_guard<std::mutex> alk(async_mutex_);
-    if (shutting_down_.load()) {
-      return;
-    }
-    ++active_async_ops_;
   }
   std::thread([this, internal_port, local_v4, local_v6, protocol,
                on_done = std::move(on_done), preferred_external_port]() {
     struct ScopeGuard {
       NatTraversalService* svc;
-      ~ScopeGuard() {
-        {
-          std::lock_guard<std::mutex> alk(svc->async_mutex_);
-          if (svc->active_async_ops_ > 0) {
-            --svc->active_async_ops_;
-          }
-        }
-        svc->async_cv_.notify_all();
-      }
+      ~ScopeGuard() { svc->EndAsyncOp(); }
     } guard{this};
 
     uint16_t mapped_port = 0;
@@ -308,28 +318,13 @@ void NatTraversalService::EnsureUpnpMappingAsync(
 
 void NatTraversalService::RemoveUpnpMappingAsync(uint16_t external_port,
                                                  const std::string& protocol) {
-  if (external_port == 0 || shutting_down_.load()) {
+  if (external_port == 0 || !BeginAsyncOp()) {
     return;
-  }
-  {
-    std::lock_guard<std::mutex> alk(async_mutex_);
-    if (shutting_down_.load()) {
-      return;
-    }
-    ++active_async_ops_;
   }
   std::thread([this, external_port, protocol]() {
     struct ScopeGuard {
       NatTraversalService* svc;
-      ~ScopeGuard() {
-        {
-          std::lock_guard<std::mutex> alk(svc->async_mutex_);
-          if (svc->active_async_ops_ > 0) {
-            --svc->active_async_ops_;
-          }
-        }
-        svc->async_cv_.notify_all();
-      }
+      ~ScopeGuard() { svc->EndAsyncOp(); }
     } guard{this};
 
     if (!shutting_down_.load()) {

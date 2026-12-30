@@ -483,6 +483,97 @@ void TestResetPreservesPortsAndGatesUnconnectedSend() {
         !std::memcmp(packet.payload, payload, sizeof(payload)));
 }
 
+// Runs |end| while |gather| waits for the candidates of an offer or an answer,
+// from a STUN server that says nothing. Neither may wait for the other.
+void EndWhileGathering(P2pManager& manager,
+                       const std::function<std::string(const char*)>& gather,
+                       const std::function<void()>& end) {
+  Socket silent;
+  const std::string stun = "127.0.0.1:" + std::to_string(silent.port());
+  std::string invite = "none yet";
+  std::atomic<bool> gathered = false, ended = false;
+  std::thread gathering([&] {
+    invite = gather(stun.c_str());
+    gathered = true;
+  });
+  CHECK(silent.Receive(5s));
+  std::thread ending([&] {
+    end();
+    ended = true;
+  });
+  if (!WaitFor([&] { return gathered && ended; }, 2s)) {
+    std::fprintf(stderr, "FAIL: still waiting (gathered %d, ended %d)\n",
+                 int(gathered), int(ended));
+    std::fflush(nullptr);
+    std::_Exit(1);  // Nothing joins those threads.
+  }
+  gathering.join();
+  ending.join();
+  CHECK(invite.empty());
+  CHECK(manager.GetPeers().empty());
+  CHECK(manager.LastGeneratedInvite().empty());
+  CHECK(WaitFor([&] {
+    std::lock_guard<std::mutex> lock(manager.destroy_mutex_);
+    return manager.active_agent_count_ == 0;
+  }));
+}
+
+// A session that ends while its offer or answer is still in the making takes it
+// along, and leaves the next session alone.
+void TestSessionEndsWhileGathering() {
+  constexpr int kLong = 20000;
+  P2pManager host, client;
+  EndWhileGathering(
+      host,
+      [&](const char* stun) {
+        return host.CreateHostOffer(stun, kSomeAddress, 0, kLong);
+      },
+      [&] { host.ResetSession(); });
+  CHECK(!host.IsActive());
+
+  const std::string offer = host.CreateHostOffer(kNoStun, kSomeAddress, 0, 100);
+  const auto accept = [&](const char* stun) {
+    return client.AcceptHostOffer(offer, stun, kSomeAddress, 0, kLong);
+  };
+  EndWhileGathering(client, accept, [&] { client.Shutdown(); });
+  CHECK(!client.IsActive());
+  EndWhileGathering(client, accept, [&] {
+    client.ResetSession();
+    client.StartHost(kNoStun, kSomeAddress, 0);
+  });
+  CHECK(client.IsActive() && client.Role() == xe::kernel::net::P2pRole::Host);
+  CHECK(client.InjectorPort() != 0);
+
+  Path path(0ms);
+  CHECK(Join(host, client, path));
+}
+
+// An answer names the peer it is of. That of one that is gone isn't another's.
+void TestAnswerOfAPeerThatLeft() {
+  P2pManager host, client;
+  uint32_t gone = 0, waiting = 0;
+  const std::string gone_offer =
+      host.CreateHostOffer(kNoStun, kSomeAddress, 0, 100, &gone);
+  const std::string waiting_offer =
+      host.CreateHostOffer(kNoStun, kSomeAddress, 0, 100, &waiting);
+  CHECK(gone && waiting && gone != waiting);
+  const std::string late =
+      client.AcceptHostOffer(gone_offer, kNoStun, kSomeAddress, 0, 100);
+  CHECK(host.RemovePeer(gone));
+  CHECK(!late.empty() && !host.ApplyPeerAnswer(late));
+  CHECK(!host.peers_.front()->answer_applied);
+
+  // One with no address, as those made by hand, is of who waits for it.
+  const std::string answer =
+      client.AcceptHostOffer(waiting_offer, kNoStun, kSomeAddress, 0, 100);
+  p2p::IceDescription description;
+  CHECK(p2p::DecodeInvite(answer, &description));
+  CHECK(description.virtual_ip == waiting);
+  description.virtual_ip = 0;
+  CHECK(host.ApplyPeerAnswer(p2p::EncodeInvite(description)));
+  CHECK(host.peers_.front()->answer_applied);
+}
+
 }  // namespace
 
 int main() {
@@ -496,6 +587,8 @@ int main() {
   TestPeerOfAVersionBefore();
   TestPongsOfNoPing();
   TestResetPreservesPortsAndGatesUnconnectedSend();
+  TestAnswerOfAPeerThatLeft();
+  TestSessionEndsWhileGathering();
   if (failures) {
     std::fprintf(stderr, "falhas: %d\n", failures);
     return 1;

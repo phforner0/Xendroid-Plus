@@ -96,6 +96,23 @@ void QosRelease(const uint8_t kid[8]);
 // Clears all published sessions on kernel teardown.
 void Shutdown();
 
+// The first question about this console after Shutdown starts System Link again,
+// for the next title. While one of these is alive, those of its thread don't:
+// what arrives late must not get this console back in the room it left. For
+// threads of the host only, as a fiber may change threads.
+class WithoutStarting {
+ public:
+  WithoutStarting() { active_ = true; }
+  ~WithoutStarting() { active_ = false; }
+  WithoutStarting(const WithoutStarting&) = delete;
+  WithoutStarting& operator=(const WithoutStarting&) = delete;
+
+  static bool active() { return active_; }
+
+ private:
+  static inline thread_local bool active_ = false;
+};
+
 // Online UDP room-code relay (XDR1) transport state and socket hooks.
 bool RelayActive();
 uint32_t RelayServerAddress();

@@ -1231,4 +1231,43 @@ if (Test-Path $V061PreserveSrc) {
   $Passed++
 }
 
+# v0.6.1: what still arrives for System Link after its title ended doesn't take the
+# console back into the room it left, over the production systemlink.cc.
+$V061SystemLinkShutdownSrc = Join-Path $TestDir "v061_systemlink_shutdown_test.cc"
+if (Test-Path $V061SystemLinkShutdownSrc) {
+  $V061SystemLinkShutdownExe = Join-Path $BuildDir "v061_systemlink_shutdown_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V061SystemLinkShutdownSrc `
+    "-lws2_32" -o $V061SystemLinkShutdownExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v061_systemlink_shutdown_test" }
+  & $V061SystemLinkShutdownExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v061_systemlink_shutdown_test" }
+  $Passed++
+}
+
+# v0.6.1: nor does a QoS lookup of that title, through the production xam_net.cc.
+$V061QosLookupShutdownSrc = Join-Path $TestDir "v061_qos_lookup_shutdown_test.cc"
+if (Test-Path $V061QosLookupShutdownSrc) {
+  $V061QosLookupShutdownExe = Join-Path $BuildDir "v061_qos_lookup_shutdown_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V061QosLookupShutdownSrc `
+    (Join-Path $XeniaSrc "xenia\base\string.cc") `
+    (Join-Path $XeniaSrc "xenia\base\utf8.cc") `
+    "-lws2_32" -o $V061QosLookupShutdownExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v061_qos_lookup_shutdown_test" }
+  & $V061QosLookupShutdownExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v061_qos_lookup_shutdown_test" }
+  $Passed++
+}
+
+# v0.6.1: a NAT probe under way when the title ends doesn't get the router back.
+$V061NatShutdownSrc = Join-Path $TestDir "v061_nat_shutdown_test.cc"
+if (Test-Path $V061NatShutdownSrc) {
+  $V061NatShutdownExe = Join-Path $BuildDir "v061_nat_shutdown_test.exe"
+  & $Compiler @CommonFlags "-w" "-DFMT_HEADER_ONLY" "-pthread" $V061NatShutdownSrc `
+    "-lws2_32" -o $V061NatShutdownExe
+  if ($LASTEXITCODE -ne 0) { throw "Compile failed for v061_nat_shutdown_test" }
+  & $V061NatShutdownExe
+  if ($LASTEXITCODE -ne 0) { throw "Test failed: v061_nat_shutdown_test" }
+  $Passed++
+}
+
 Write-Output "test-native-logic.ps1: PASS ($Passed suite(s) passed on Windows host via $Compiler)"

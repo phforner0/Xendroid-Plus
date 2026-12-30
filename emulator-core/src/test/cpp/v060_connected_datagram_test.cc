@@ -28,8 +28,11 @@
 #include "xenia/base/clock.h"
 #include "xenia/kernel/guest_scheduler.h"
 #include "xenia/kernel/net/p2p_codec.h"
+#include "xenia/kernel/systemlink.h"
 #include "xenia/kernel/xnet.h"
+#define private public
 #include "xenia/kernel/xsocket.h"
+#undef private
 #include "xenia/kernel/xthread.h"
 
 DEFINE_bool(upnp, false, "", "");
@@ -44,9 +47,19 @@ constexpr uint32_t kLoopback = 0x7F000001;
 std::atomic<uint16_t> port_offset = 0;
 std::atomic<std::vector<uint32_t>*> consoles_heard = nullptr;
 
+// How often System Link was asked what it only knows once it started, which
+// starts it: it joins its room and answers there.
+std::atomic<int> system_link_starts = 0;
+void AskedSystemLink() {
+  if (!xe::kernel::systemlink::WithoutStarting::active()) {
+    ++system_link_starts;
+  }
+}
+
 struct Network {
   xe::kernel::NETWORK_MODE mode = xe::kernel::XBOXLIVE;
   std::map<uint16_t, uint16_t> mapped_ports;
+  std::map<uint16_t, uint16_t> mapped_bind_ports;
 
   bool system_link = false;
   std::vector<uint32_t> consoles;
@@ -88,7 +101,10 @@ class XLiveAPI {
     }
     return 0;
   }
-  uint16_t GetMappedBindPort(uint16_t) const { return 0; }
+  uint16_t GetMappedBindPort(uint16_t port) const {
+    const auto it = network.mapped_bind_ports.find(port);
+    return it == network.mapped_bind_ports.end() ? 0 : it->second;
+  }
   uint16_t GetReverseMappedBindPort(uint16_t) const { return 0; }
 };
 
@@ -205,23 +221,42 @@ namespace systemlink {
 bool Enabled() { return network.system_link; }
 bool UpnpEnabled() { return false; }
 bool P2pActive() { return Enabled() && network.p2p_injector_port; }
-bool RelayActive() { return Enabled() && network.relay_port; }
+bool RelayActive() {
+  if (!Enabled()) {
+    return false;
+  }
+  AskedSystemLink();
+  return network.relay_port;
+}
 uint32_t BroadcastAddress() { return 0xFFFFFFFF; }
 bool IsBroadcast(uint32_t address) { return address == BroadcastAddress(); }
-bool IsLocalAddress(uint32_t) { return false; }
+bool IsLocalAddress(uint32_t) {
+  AskedSystemLink();
+  return false;
+}
 std::vector<uint32_t> BroadcastPeers() { return {}; }
 // As the real one does with an address outside the local network.
 void Heard(uint32_t address) {
   if (Enabled()) {
+    AskedSystemLink();
     consoles_heard.load()->push_back(address);
   }
 }
-void Trace(bool, uint32_t, uint16_t, uint16_t, const uint8_t*, size_t) {}
+void Trace(bool, uint32_t, uint16_t, uint16_t, const uint8_t*, size_t) {
+  AskedSystemLink();
+}
+// As the real one: loopback is this console, with System Link off too.
 bool IsConsole(uint32_t address) {
-  return Enabled() &&
-         (p2p::IsP2pSubnet(address) || relay::IsRelaySubnet(address) ||
-          std::ranges::count(network.consoles, address) ||
-          std::ranges::count(*consoles_heard.load(), address));
+  if (address >> 24 == kLoopback >> 24) {
+    return true;
+  }
+  if (!Enabled()) {
+    return false;
+  }
+  AskedSystemLink();
+  return p2p::IsP2pSubnet(address) || relay::IsRelaySubnet(address) ||
+         std::ranges::count(network.consoles, address) ||
+         std::ranges::count(*consoles_heard.load(), address);
 }
 uint16_t HostPort(uint16_t port) {
   return p2p::ApplyPortOffset(port, port_offset);
@@ -424,6 +459,7 @@ bool FailsWith(int result, uint32_t error) {
 void Case(const char* name, const std::function<void()>& run) {
   current_case = name;
   network = {};
+  system_link_starts = 0;
   ResetTestMemory();
   {
     std::lock_guard<std::mutex> lock(events_mutex);
@@ -784,6 +820,40 @@ void TestOverlapped(uint16_t title_offset) {
   CHECK(std::chrono::steady_clock::now() - start < 1s);
 }
 
+// A send that waits may go out after its title, and System Link, ended.
+void TestSendThatWaits() {
+  network.system_link = true;
+  network.mode = LAN;
+  Device peer(0), title(0, /*blocking=*/true);
+  peer.Bind(kPort);
+  title.Bind(kPort + 50);
+  std::memcpy(test_guest_memory + 0x200, "hello", 5);
+  const auto send = [&](bool wait) {
+    XWSAOVERLAPPED overlapped = {};
+    overlapped.event_handle = 0xF8000020;
+    XSOCKADDR_IN to = {};
+    to.address_family = XSocket::X_AF_INET;
+    to.address_ip.s_addr = htonl(kLoopback);
+    to.address_port = kPort;
+    WSASendToData data = {};
+    data.buffers = std::shared_ptr<XWSABUF[]>(new XWSABUF[1]);
+    data.buffers[0].len = 5;
+    data.buffers[0].buf_ptr = 0x200;
+    data.num_buffers = 1;
+    data.to = &to;
+    data.overlapped = &overlapped;
+    CHECK(title->PollWSASendTo(wait, data, nullptr) == 0);
+  };
+  system_link_starts = 0;
+  send(false);
+  CHECK(system_link_starts > 0);
+  CHECK(peer.Recv() == "hello");
+  system_link_starts = 0;
+  std::thread([&] { send(true); }).join();
+  CHECK(system_link_starts == 0);
+  CHECK(peer.Recv() == "hello");
+}
+
 // Consoles of a P2P session have addresses the host has no way to.
 void TestP2p() {
   constexpr uint32_t kConsole = systemlink::p2p::kSubnetPrefix + 2;
@@ -863,6 +933,203 @@ void TestRelay() {
   CHECK(title.Recv() == "welcome");
 }
 
+// bind() moves a port below 1024 and one with an offset whether or not System
+// Link is on, so a title that talks to itself needs the same done to where it
+// sends.
+void TestLoopbackIsThisDevice(NETWORK_MODE mode, uint16_t offset) {
+  constexpr uint16_t kLowPort = 1000;
+  network.mode = mode;
+  Device server(offset), client(offset), other(offset);
+  server.Bind(kLowPort);
+  client.Bind(kPort);
+  CHECK(client.Connect(kLoopback, kLowPort) == 0);
+  CHECK(client.Send("hello") == 5);
+  XSOCKADDR_IN from;
+  CHECK(server.RecvFrom(&from) == "hello");
+  CHECK(Is(from, kLoopback, kPort));
+  CHECK(server.SendTo("welcome", kLoopback, kPort) == 7);
+  CHECK(client.RecvFrom(&from) == "welcome");
+  CHECK(Is(from, kLoopback, kLowPort));
+
+  other.Bind(kPort + 7);
+  CHECK(other.SendTo("unconnected", kLoopback, kLowPort) == 11);
+  CHECK(server.RecvFrom(&from) == "unconnected");
+  CHECK(Is(from, kLoopback, kPort + 7));
+}
+
+void TestStreamLoopbackIsThisDevice(NETWORK_MODE mode, bool system_link,
+                                    uint16_t mapped_bind_port) {
+  constexpr uint16_t kLowPort = 1001;
+  network.mode = mode;
+  network.system_link = system_link;
+  if (mapped_bind_port) {
+    network.mapped_bind_ports = {{kLowPort, mapped_bind_port}};
+  }
+  std::vector<uint32_t> heard;
+  port_offset = kOffset;
+  consoles_heard = &heard;
+  XSocket server(kernel_state()), client(kernel_state());
+  kernel_state()->object_table()->sockets = {&server, &client};
+  for (XSocket* socket : {&server, &client}) {
+    CHECK(!socket->Initialize(XSocket::X_AF_INET, XSocket::X_SOCK_STREAM,
+                              XSocket::X_IPPROTO_TCP));
+  }
+  const XSOCKADDR_IN any = At(0, kLowPort), self = At(kLoopback, kLowPort);
+  CHECK(server.Bind(&any, sizeof(any)) == 0);
+  CHECK(server.Listen(1) == 0);
+  CHECK(client.Connect(&self, sizeof(self)) == 0);
+  if (!mapped_bind_port) {
+    XSOCKADDR_IN peer = {};
+    socklen_t peer_size = sizeof(peer);
+    CHECK(client.GetPeerName(&peer, &peer_size) == 0);
+    CHECK(Is(peer, kLoopback, kLowPort));
+  }
+}
+
+// A title on Xbox Live has nothing to ask of System Link, which may be on too,
+// with a P2P session and a room of its own.
+void TestXboxLiveLeavesSystemLinkAlone() {
+  network.system_link = true;
+  network.p2p_injector_port = kPort + 9;
+  network.relay_port = kPort + 11;
+  Device peer(0), injector(0), title(kOffset);
+  peer.Bind(kPort);
+  injector.Bind(kPort + 9);
+  title.Bind(kPort + 50);
+  const uint16_t port = kPort + 50 + kOffset;
+  CHECK(title.SendTo("anyone", kLoopback, kPort) == 6);
+  CHECK(peer.Recv() == "anyone");
+  CHECK(title.Connect(kLoopback, kPort) == 0);
+  CHECK(title.Send("hello") == 5);
+  CHECK(peer.Recv() == "hello");
+  CHECK(peer.SendTo("welcome", kLoopback, port) == 7);
+  XSOCKADDR_IN from;
+  CHECK(title.RecvFrom(&from) == "welcome");
+  CHECK(Is(from, kLoopback, kPort));
+  CHECK(title.Disconnect() == 0);
+
+  // What looks like a datagram of the P2P session is one like any other.
+  const std::vector<uint8_t> packet = systemlink::p2p::EncodeLoopbackPacket(
+      0, systemlink::p2p::kSubnetPrefix + 2, kPort, port,
+      reinterpret_cast<const uint8_t*>("p2p"), 3);
+  const std::string wire(packet.begin(), packet.end());
+  CHECK(injector.SendTo(wire, kLoopback, port) == int(wire.size()));
+  CHECK(title.RecvFrom(&from) == wire);
+  CHECK(Is(from, kLoopback, kPort + 9));
+
+  // One from the port the title has itself, as another console's.
+  Device same_port(0), here(0);
+  same_port.Bind(kPort + 60, kLoopback + 1);
+  here.Bind(kPort + 60, kLoopback);
+  CHECK(same_port.SendTo("same port", kLoopback, kPort + 60) == 9);
+  CHECK(here.Recv() == "same port");
+  CHECK(system_link_starts == 0);
+}
+
+// This host's address on its network, or 0. Nothing is sent.
+uint32_t NetworkAddress() {
+  const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+  sockaddr_in name = {};
+  name.sin_family = AF_INET;
+  name.sin_addr.s_addr = htonl(0xC0000201);  // 192.0.2.1
+  name.sin_port = htons(9);
+  socklen_t size = sizeof(name);
+  const bool known =
+      ::connect(fd, reinterpret_cast<sockaddr*>(&name), size) == 0 &&
+      ::getsockname(fd, reinterpret_cast<sockaddr*>(&name), &size) == 0;
+  ::close(fd);
+  return known ? ntohl(name.sin_addr.s_addr) : 0;
+}
+
+// Nor do its streams, whose ports are the server's to map: a console of System
+// Link at the same address has its ports elsewhere.
+void TestXboxLiveStreamsLeaveSystemLinkAlone() {
+  constexpr uint16_t kServerPort = kPort + 70;
+  const uint32_t address = NetworkAddress();
+  if (!address) {
+    std::puts("no network: streams of Xbox Live not tested");
+    return;
+  }
+  network.system_link = true;
+  network.relay_port = kPort + 11;
+  network.consoles = {address};
+  network.mapped_ports = {{kServerPort, kPort + kOffset}};
+  std::vector<uint32_t> heard;
+  port_offset = kOffset;
+  consoles_heard = &heard;
+  XSocket server(kernel_state()), client(kernel_state());
+  kernel_state()->object_table()->sockets = {&server, &client};
+  for (XSocket* socket : {&server, &client}) {
+    CHECK(!socket->Initialize(XSocket::X_AF_INET, XSocket::X_SOCK_STREAM,
+                              XSocket::X_IPPROTO_TCP));
+  }
+  const XSOCKADDR_IN any = At(0, kPort), to = At(address, kServerPort);
+  CHECK(server.Bind(&any, sizeof(any)) == 0);
+  CHECK(server.Listen(1) == 0);
+  CHECK(client.Connect(&to, sizeof(to)) == 0);
+
+  XSOCKADDR_IN name = {}, from = {};
+  socklen_t size = sizeof(name);
+  CHECK(client.GetPeerName(&name, &size) == 0);
+  CHECK(Is(name, address, kServerPort));
+  size = sizeof(name);
+  CHECK(client.GetSockName(&name, &size) == 0);
+  int from_size = xe::byte_swap(int(sizeof(from)));
+  const object_ref<XSocket> accepted = server.Accept(&from, &from_size);
+  CHECK(accepted);
+  CHECK(Is(from, address, name.address_port));
+
+  const uint8_t data[] = {'h', 'e', 'y'};
+  CHECK(client.SendTo(data, 3, 0, &to, sizeof(to)) == 3);
+  auto* const buffer = reinterpret_cast<XWSABUF*>(test_guest_memory + 0x100);
+  std::memcpy(test_guest_memory + 0x200, "you", 3);
+  buffer->len = 3;
+  buffer->buf_ptr = 0x200;
+  xe::be<uint32_t> count = 0;
+  XSOCKADDR_IN target = to;
+  CHECK(client.WSASendTo(buffer, 1, &count, 0, &target, sizeof(target),
+                         nullptr) == 0);
+  CHECK(count == 3);
+  CHECK(system_link_starts == 0);
+}
+
+// The buffers of a receive are whatever the title says.
+void TestReceiveIntoSeveralBuffers() {
+  Device peer(0), title(0);
+  peer.Bind(kPort);
+  title.Bind(kPort + 50);
+  auto* const buffers = reinterpret_cast<XWSABUF*>(test_guest_memory + 0x100);
+  XSOCKADDR_IN from = {};
+  xe::be<uint32_t> from_size = uint32_t(sizeof(from));
+  xe::be<uint32_t> count = 0, flags = 0;
+  const auto receive = [&] {
+    CHECK(title.Readable(1s));
+    return title->WSARecvFrom(buffers, 2, &count, &flags, &from, &from_size,
+                              nullptr);
+  };
+
+  // Together they have 16 bytes in 32 bits.
+  buffers[0].len = 0xFFFFFFF0;
+  buffers[0].buf_ptr = 0x400;
+  buffers[1].len = 0x20;
+  buffers[1].buf_ptr = 0x600;
+  const std::string text = "longer than sixteen bytes";
+  CHECK(peer.SendTo(text, kLoopback, kPort + 50) == int(text.size()));
+  CHECK(receive() == 0);
+  CHECK(count == text.size() && flags == 0);
+  CHECK(!std::memcmp(test_guest_memory + 0x400, text.data(), text.size()));
+  CHECK(test_guest_memory[0x600] == 0xCD);
+
+  // Address 0 is no buffer.
+  buffers[0].len = 4;
+  buffers[0].buf_ptr = 0;
+  CHECK(peer.SendTo("lostkept", kLoopback, kPort + 50) == 8);
+  CHECK(receive() == 0);
+  CHECK(count == 8);
+  CHECK(test_guest_memory[0] == 0xCD && test_guest_memory[3] == 0xCD);
+  CHECK(!std::memcmp(test_guest_memory + 0x600, "kept", 4));
+}
+
 int main() {
   // A receive that never ends is a failure too.
   alarm(60);
@@ -897,8 +1164,24 @@ int main() {
   Case("connect event, one port", [] { TestConnectEvent(0); });
   Case("overlapped, two ports", [] { TestOverlapped(kOffset); });
   Case("overlapped, one port", [] { TestOverlapped(0); });
+  Case("send that waits", TestSendThatWaits);
   Case("p2p", TestP2p);
   Case("relay", TestRelay);
+  Case("loopback, no offset", [] { TestLoopbackIsThisDevice(LAN, 0); });
+  Case("loopback, offset", [] { TestLoopbackIsThisDevice(LAN, kOffset); });
+  Case("loopback, offline", [] { TestLoopbackIsThisDevice(OFFLINE, 0); });
+  Case("stream loopback",
+       [] { TestStreamLoopbackIsThisDevice(LAN, false, 0); });
+  Case("stream loopback, system link",
+       [] { TestStreamLoopbackIsThisDevice(LAN, true, 0); });
+  Case("stream loopback, xbox live",
+       [] { TestStreamLoopbackIsThisDevice(XBOXLIVE, false, 0); });
+  Case("stream loopback, xbox live and a mapped port",
+       [] { TestStreamLoopbackIsThisDevice(XBOXLIVE, false, 36000); });
+  Case("xbox live with system link on", TestXboxLiveLeavesSystemLinkAlone);
+  Case("streams of xbox live with system link on",
+       TestXboxLiveStreamsLeaveSystemLinkAlone);
+  Case("several buffers", TestReceiveIntoSeveralBuffers);
 
   if (failures) {
     std::fprintf(stderr, "v060_connected_datagram_test: %d failures\n",

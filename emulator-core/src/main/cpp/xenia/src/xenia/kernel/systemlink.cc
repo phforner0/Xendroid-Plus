@@ -464,6 +464,10 @@ State& Get() {
   if (state_initialized.load(std::memory_order_acquire)) {
     return state;
   }
+  if (WithoutStarting::active()) {
+    static State not_started;
+    return not_started;
+  }
   std::lock_guard<std::mutex> init_lock(state_init_mutex);
   if (state_initialized.load(std::memory_order_acquire)) {
     return state;
@@ -767,6 +771,9 @@ bool IsQosPacket(const uint8_t* p, size_t len) {
 }
 
 void AnswerProbes() {
+  // It only answers, for as long as the process lives, and its title may have
+  // ended by now.
+  const WithoutStarting without_starting;
   const socket_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
   if (s == INVALID_SOCKET) {
     XELOGE("System link: no socket for QoS answers");
@@ -893,7 +900,11 @@ void AnswerProbes() {
 // The answering thread, started by the first session published.
 void StartAnswering() {
   static std::once_flag once;
-  std::call_once(once, []() { std::thread(AnswerProbes).detach(); });
+  std::call_once(once, []() {
+    // Started here if it wasn't, as the thread doesn't.
+    Get();
+    std::thread(AnswerProbes).detach();
+  });
 }
 
 }  // namespace

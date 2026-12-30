@@ -1653,6 +1653,8 @@ dword_result_t NetDll_XNetQosLookup_entry(
             sessionId_array_ptrs.guest_address());
     XELOGI("System link: title asked QoS of {} consoles, {} servers, {} probes",
            consoles, uint32_t(num_gateways), uint32_t(probes_count));
+    // Started here if it wasn't, as the probes below may outlive the title.
+    systemlink::LocalAddress();
     for (uint32_t i = 0; i < consoles; i++) {
       const uint32_t xnaddr_guest = xnaddrs_ptrs[i];
       const uint32_t xnkid_guest = xnkids_ptrs[i];
@@ -1670,6 +1672,7 @@ dword_result_t NetDll_XNetQosLookup_entry(
       XNKID kid = *kernel_memory()->TranslateVirtual<XNKID*>(xnkid_guest);
       uint32_t probe_req = probes_count.value();
       std::thread([qos_guest, i, address, kid, probe_req, ev]() {
+        const systemlink::WithoutStarting without_starting;
         const auto result = systemlink::QosProbe(address, kid.ab, probe_req);
         std::lock_guard<std::mutex> lock(qos_mutex);
         if (!qos_lookups.count(qos_guest)) {
