@@ -9,6 +9,11 @@ import worker, {
   ROOM_TTL_SEC,
   RoomDurableObject,
   resetRateLimiter,
+  MAX_RATE_BUCKETS,
+  checkIpRateLimit,
+  checkPeerRateLimit,
+  generateToken,
+  rateBucketSizes,
 } from "./worker.js";
 
 /** Minimal in-memory SQLite-like adapter tailored to RoomDurableObject's SQL queries. */
@@ -97,6 +102,7 @@ function createMockSqlStorage() {
       if (q.startsWith("SELECT peer_id, virtual_ip FROM peers WHERE last_seen <= ?")) {
         return peers
           .filter((p) => p.last_seen <= params[0])
+          .sort((a, b) => a.last_seen - b.last_seen)
           .map((p) => ({ peer_id: p.peer_id, virtual_ip: p.virtual_ip }));
       }
       if (q.startsWith("SELECT COUNT(*) AS cnt FROM peers")) {
@@ -435,15 +441,22 @@ test("host leave closes room and client leave purges virtual_ip signals", async 
   assert.equal(pollAfterHostLeft.status, 404);
 });
 
-test("stale peers are evicted via last_seen and >64 signals paginate without skipping", async () => {
+test("stale peers are evicted via last_seen and >64 signals paginate without skipping", async (t) => {
   resetRateLimiter();
-  const env = createMockEnv({ PEER_STALE_MS: 50 });
+  let clock = Date.now();
+  t.mock.method(Date, "now", () => clock);
+  const env = createMockEnv();
 
   const host = await (await worker.fetch(req("/v1/rooms", "POST", {}), env)).json();
   const client = await (await worker.fetch(req(`/v1/rooms/${host.room}/join`, "POST", {}), env)).json();
 
-  // Wait past PEER_STALE_MS while only host polls -> stale client is evicted.
-  await new Promise((r) => setTimeout(r, 70));
+  // Past the room TTL while only the host polls -> silent client is evicted.
+  clock += 200_000;
+  await worker.fetch(
+    req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${host.token}` }),
+    env
+  );
+  clock += 101_000;
   const pollHost = await (
     await worker.fetch(
       req(`/v1/rooms/${host.room}/poll?since=0`, "GET", undefined, { authorization: `Bearer ${host.token}` }),
@@ -538,4 +551,88 @@ test("CGNAT multiple peers on same IP do not trip rate limit while single peer i
     env
   );
   assert.equal(c1StillOk.status, 200);
+});
+
+async function call(env, path, method, token, body) {
+  resetRateLimiter();
+  const headers = token ? { authorization: `Bearer ${token}` } : {};
+  return worker.fetch(req(path, method, body, headers), env);
+}
+
+async function roomWithClock(t) {
+  const clock = { now: Date.now() };
+  t.mock.method(Date, "now", () => clock.now);
+  const env = createMockEnv();
+  const host = await (await call(env, "/v1/rooms", "POST", null, {})).json();
+  const base = `/v1/rooms/${host.room}`;
+  const join = () => call(env, `${base}/join`, "POST", null, {});
+  const poll = (peer) => call(env, `${base}/poll?since=0`, "GET", peer.token);
+  return { env, clock, host, base, join, poll };
+}
+
+test("absent host keeps the room until ROOM_TTL, also on /join; clients cannot renew it", async (t) => {
+  const { env, clock, host, base, join, poll } = await roomWithClock(t);
+  const start = clock.now;
+
+  clock.now = start + 100_000;
+  const joinRes = await join();
+  assert.equal(joinRes.status, 200);
+  const client = await joinRes.json();
+  for (const at of [200_000, 290_000]) {
+    clock.now = start + at;
+    assert.equal((await poll(client)).status, 200);
+  }
+  const sig = await call(env, `${base}/signal`, "POST", client.token, { to: host.peerId, kind: "answer", sdp: "x" });
+  assert.equal(sig.status, 204);
+  assert.equal(env._rooms.get(host.room).ctx.storage.getAlarm(), start + ROOM_TTL_SEC * 1000);
+
+  clock.now = start + ROOM_TTL_SEC * 1000 + 1;
+  assert.equal((await poll(client)).status, 404);
+  assert.equal((await join()).status, 404);
+});
+
+test("host that comes back before ROOM_TTL counts the TTL from then", async (t) => {
+  const { clock, host, join, poll } = await roomWithClock(t);
+  const client = await (await join()).json();
+  clock.now += 299_000;
+  assert.equal((await poll(host)).status, 200);
+  clock.now += 299_000;
+  assert.equal((await join()).status, 200);
+  clock.now += 2_000;
+  assert.equal((await poll(client)).status, 404);
+});
+
+test("full room frees only a client absent for more than 90 s, never the host", async (t) => {
+  const { clock, host, join, poll } = await roomWithClock(t);
+  const clients = [];
+  for (let i = 2; i <= MAX_PEERS_PER_ROOM; i++) clients.push(await (await join()).json());
+  const [gone, ...alive] = clients;
+
+  clock.now += 89_000;
+  for (const c of alive) await poll(c);
+  assert.equal((await join()).status, 409);
+
+  clock.now += 2_000; // host and `gone` are both silent for 91 s
+  assert.equal((await join()).status, 200);
+  assert.equal((await poll(gone)).status, 401);
+  assert.equal((await poll(host)).status, 200);
+  assert.equal((await join()).status, 409);
+});
+
+test("rate buckets only key on issued tokens and are hard capped without blocking", () => {
+  resetRateLimiter();
+  for (let i = 0; i < 100; i++) assert.equal(checkPeerRateLimit("junk-token", 1000), true);
+  assert.equal(checkPeerRateLimit("a".repeat(4000), 1000), true);
+  assert.equal(rateBucketSizes().peer, 0);
+
+  const player = generateToken();
+  assert.equal(checkPeerRateLimit(player, 1000), true);
+  for (let i = 0; i < MAX_RATE_BUCKETS + 50; i++) {
+    assert.equal(checkPeerRateLimit(generateToken(), 1000), true);
+    assert.equal(checkIpRateLimit(`ip-${i}`, 1000), true);
+  }
+  assert.deepEqual(rateBucketSizes(), { ip: MAX_RATE_BUCKETS, peer: MAX_RATE_BUCKETS });
+  assert.equal(checkPeerRateLimit(player, 1000), true);
+  assert.equal(checkIpRateLimit("late-player", 1000), true);
+  resetRateLimiter();
 });

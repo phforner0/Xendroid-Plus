@@ -111,6 +111,8 @@ object MultiplayerDesyncGuard {
     suspend fun inspect(context: Context, game: Game): DesyncReport? = withContext(Dispatchers.IO) {
         val titleId = SystemLink.normalizeTitleId(game.titleId) ?: return@withContext null
         val appContext = context.applicationContext
+        // ConfigStore reads through the native parser, not loaded yet on delay-load devices.
+        runCatching { EmulatorRuntime.ensureLoaded() }
 
         val patchFiles = runCatching {
             PatchStore(AssetPatchAssets(appContext), PatchPaths.patchesDir()).readPatchesForTitle(titleId)

@@ -53,6 +53,30 @@ class SystemLinkRelayTest {
         assertTrue(invite.contains("relay.example.com:30740"))
     }
 
+    @Test fun ipv6RelaySurvivesParseAndFormat() {
+        for (relay in listOf("[2001:db8::1]:36000", "[2001:db8::1]", "2001:db8::1")) {
+            val (host, port) = SystemLink.parseRelayHostPort(relay)!!
+            assertEquals("2001:db8::1", host)
+            assertEquals(host to port, SystemLink.parseRelayHostPort(SystemLink.formatRelayHostPort(host, port)))
+        }
+        val invite = SystemLink.parseJoinInput(SystemLink.formatInvite("[2001:db8::1]:36000", "ab12cd"))
+        assertEquals(SystemLink.JoinInvite.RelayRoom("[2001:db8::1]:36000", "AB12CD"), invite)
+        assertEquals("relay.example.com:36000", SystemLink.formatRelayHostPort("relay.example.com", 36000))
+        assertNull("two ports, not an address", SystemLink.parseRelayHostPort("relay.example.com:1:2"))
+    }
+
+    @Test fun relayArgsBlankTheSavedRelayWhenP2pIsStagedInAuto() {
+        val relay = "\"[2001:db8::1]:36000\""
+        val given = listOf("--systemlink_relay=[2001:db8::1]:36000", "--systemlink_room=AB12CD")
+        assertEquals(given, SystemLink.relayArgs(true, "auto", relay, "ab12cd", p2pStaged = false))
+        assertEquals(given, SystemLink.relayArgs(true, "relay", relay, "ab12cd", p2pStaged = true))
+        assertEquals(listOf("--systemlink_relay="), SystemLink.relayArgs(true, "auto", relay, "ab12cd", p2pStaged = true))
+        assertEquals(emptyList<String>(), SystemLink.relayArgs(false, "auto", relay, "ab12cd", p2pStaged = true))
+        assertEquals(emptyList<String>(), SystemLink.relayArgs(true, "p2p", relay, "ab12cd", p2pStaged = true))
+        assertEquals(emptyList<String>(), SystemLink.relayArgs(true, "auto", relay, " ", p2pStaged = false))
+        assertEquals(emptyList<String>(), SystemLink.relayArgs(true, "auto", null, "ab12cd", p2pStaged = false))
+    }
+
     @Test fun relayProbe_pingPongCodecValidation() {
         val token = byteArrayOf(1, 2, 3, 4, 5, 6, 7, 8)
         val ping = RelayProbe.buildPingPacket(token)

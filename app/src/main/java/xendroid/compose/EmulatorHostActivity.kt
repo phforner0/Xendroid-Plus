@@ -1487,20 +1487,22 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
                         val msg = err.message.orEmpty()
                         if (msg.startsWith("HTTP 404:") || msg.startsWith("HTTP 401:")) {
                             roomClosed = true
-                            xendroid.compose.core.StagedP2pWorkerStore.clearJoined(applicationContext)
-                            if (xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext)?.token == stagedWorker.token) {
-                                xendroid.compose.core.StagedP2pWorkerStore.clear(applicationContext)
-                            }
-                            withContext(Dispatchers.Main) {
-                                if (workerToken == stagedWorker.token) {
+                            // An answer that comes after another room took over says nothing about that one.
+                            val current = withContext(Dispatchers.Main) {
+                                val still = workerToken == stagedWorker.token
+                                if (still) {
                                     workerToken = null
                                     workerCoordinator = null
+                                    liveWorkerRoom.value = ""
+                                    liveWorkerSummary.value = getString(R.string.mp_p2p_worker_closed, stagedWorker.room)
                                 }
-                                liveWorkerSummary.value = getString(R.string.mp_p2p_worker_closed, stagedWorker.room)
+                                still
                             }
+                            if (current) xendroid.compose.core.StagedP2pWorkerStore.forget(applicationContext, stagedWorker.token)
                         } else {
                             withContext(Dispatchers.Main) {
-                                liveWorkerSummary.value = getString(R.string.mp_p2p_worker_err, msg.ifBlank { "network error" })
+                                liveWorkerSummary.value = getString(R.string.mp_p2p_worker_err,
+                                    msg.ifBlank { getString(R.string.mp_lobbies_unknown_reason) })
                             }
                         }
                     }
@@ -2508,29 +2510,18 @@ class EmulatorHostActivity : ComponentActivity(), SurfaceHolder.Callback {
         val tokenOk = xendroid.compose.core.LaunchToken.matches(filesDir, intent?.getStringExtra(EXTRA_LAUNCH_TOKEN))
         val pendingInvite = if (tokenOk) intent?.getStringExtra(EXTRA_P2P_INVITE) else null
         val hasStagedP2p = !pendingInvite.isNullOrBlank() ||
-            xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext) != null
-        val relayParsed = relayRaw?.let { xendroid.compose.core.SystemLink.parseRelayHostPort(it) }
-        val roomNorm = roomRaw?.let { xendroid.compose.core.SystemLink.normalizeRoomCode(it) }.orEmpty()
-        val relayActive = enabled && relayParsed != null && roomNorm.isNotEmpty() &&
-            (mode == "relay" || (mode == "auto" && !hasStagedP2p))
+            xendroid.compose.core.StagedP2pWorkerStore.load(applicationContext)?.isFor(runningTitleId()) == true
         val needsMulticast = (enabled && mode != "relay") || (enabled && systemlinkUpnp) || (networkMode != 0 && liveUpnp)
         if (needsMulticast) {
             multicastLock = multicastLock ?: xendroid.compose.core.SystemLink.multicastLock(this)?.also { it.acquire() }
         }
         if (enabled) {
-            recordEvent("system link", when {
-                relayActive && mode == "relay" -> "relay"
-                mode == "p2p" -> "p2p"
-                else -> mode
-            })
+            recordEvent("system link", mode)
         }
         val overVpn = !peers?.trim('"', ' ').isNullOrEmpty()
         buildList {
             addAll(xendroid.compose.core.SystemLink.launchArgs(this@EmulatorHostActivity, overVpn, pendingInvite))
-            if (relayActive && relayParsed != null) {
-                add("--systemlink_relay=${relayParsed.first}:${relayParsed.second}")
-                add("--systemlink_room=$roomNorm")
-            }
+            addAll(xendroid.compose.core.SystemLink.relayArgs(enabled, mode, relayRaw, roomRaw, hasStagedP2p))
         }
     }.onFailure { Log.w(TAG, "System link setup failed", it) }.getOrDefault(emptyList())
 

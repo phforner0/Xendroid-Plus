@@ -3,7 +3,7 @@
 Zero-cost, serverless **SDP/ICE signaling-only** Cloudflare Worker using SQLite-backed Durable Objects (free tier compatible).
 
 - **No gameplay packets** ever touch the Worker: once peers exchange `XDP2O:` / `XDP2A:` ICE invites, all game traffic flows directly peer-to-peer over UDP/IPv6/IPv4.
-- **1 Durable Object per room code** (`^[A-Z2-9]{4,8}$`), auto-expiring after **5 minutes** of inactivity via Durable Object alarms.
+- **1 Durable Object per room code** (`^[A-Z2-9]{4,8}$`), auto-expiring **5 minutes** after the host was last seen (clients do not renew it) via Durable Object alarms. The host leaving closes it at once. A silent client also keeps its slot for 5 minutes, or 90 seconds if the room is full.
 - **Guardrails**: 4 KB max JSON payload, max 16 peers per room, per-IP rate limiting, bearer token per peer.
 
 ## 1-Command Deploy

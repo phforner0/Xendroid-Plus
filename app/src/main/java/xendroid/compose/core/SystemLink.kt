@@ -49,6 +49,7 @@ object SystemLink {
 
     private const val PREFS = "system_link"
     private const val KEY_MAC = "mac"
+    private val IPV6_CHARS = Regex("[0-9A-Fa-f:.]+")
     private val TITLE_ID_REGEX = Regex("^[0-9A-Fa-f]{8}$")
     private val MAC = Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")
 
@@ -312,7 +313,7 @@ object SystemLink {
         }
     }
 
-    /** Parses "host", "host:port", or "[ipv6]:port" (optional "udp://" prefix) into (host, port). */
+    /** Parses "host", "host:port", "ipv6" or "[ipv6]:port" (optional "udp://" prefix) into (host, port), the host without brackets. */
     fun parseRelayHostPort(raw: String): Pair<String, Int>? {
         var trimmed = raw.trim().trim('"').trim()
         if (trimmed.startsWith("udp://", ignoreCase = true)) {
@@ -340,6 +341,8 @@ object SystemLink {
                 port = portStr.toIntOrNull() ?: return null
                 if (port !in 1..65535) return null
             } else {
+                // More than one colon is a bare IPv6 address or nothing.
+                if (lastColon >= 0 && !IPV6_CHARS.matches(trimmed)) return null
                 host = trimmed
                 port = DEFAULT_RELAY_PORT
             }
@@ -348,11 +351,27 @@ object SystemLink {
         return host to port
     }
 
+    /** The inverse of [parseRelayHostPort]: an IPv6 host goes back in brackets, or its port would read as part of it. */
+    fun formatRelayHostPort(host: String, port: Int): String = if (':' in host) "[$host]:$port" else "$host:$port"
+
+    /**
+     * The relay cvars of a launch. In auto the core falls back to the relay saved in the config while P2P
+     * is not up yet, so a launch meant for P2P ([p2pStaged]) has to blank it.
+     */
+    fun relayArgs(enabled: Boolean, mode: String, relay: String?, room: String?, p2pStaged: Boolean): List<String> {
+        if (!enabled) return emptyList()
+        if (mode == "auto" && p2pStaged) return listOf("--$RELAY=")
+        if (mode != "relay" && mode != "auto") return emptyList()
+        val (host, port) = relay?.let(::parseRelayHostPort) ?: return emptyList()
+        val code = room?.let(::normalizeRoomCode).orEmpty().ifEmpty { return emptyList() }
+        return listOf("--$RELAY=${formatRelayHostPort(host, port)}", "--$ROOM=$code")
+    }
+
     /** Formats a shareable invite string with relay server and normalized room code. */
     fun formatInvite(relay: String, room: String): String {
         val normRoom = normalizeRoomCode(room)
         val parsed = parseRelayHostPort(relay)
-        val relayText = if (parsed != null) "${parsed.first}:${parsed.second}" else relay.trim()
+        val relayText = if (parsed != null) formatRelayHostPort(parsed.first, parsed.second) else relay.trim()
         return if (relayText.isEmpty()) {
             "Xendroid+ System Link Room: $normRoom"
         } else {

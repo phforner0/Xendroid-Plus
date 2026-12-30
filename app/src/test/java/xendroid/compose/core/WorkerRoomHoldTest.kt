@@ -191,6 +191,30 @@ class WorkerRoomHoldTest {
         assertEquals(null, replacedRoom<String>(null, "b", null) { it })
     }
 
+    private fun session(token: String) =
+        StagedP2pWorkerStore.WorkerSession("https://sig.example", "AB12CD", "p-$token", token, "10.251.0.2", isHost = false)
+
+    @Test fun aRoomIsUnstagedForSomethingElseWithoutTakingTheGameOut() {
+        val staged = File(folder.root, "staged.json")
+        val joined = File(folder.root, "joined.json")
+        assertEquals(null, StagedP2pWorkerStore.unclaimedIn(staged, joined))
+        assertTrue(StagedP2pWorkerStore.write(staged, session("a"), null))
+        assertEquals("nobody took it", session("a"), StagedP2pWorkerStore.unclaimedIn(staged, joined))
+        assertTrue(StagedP2pWorkerStore.write(joined, session("a"), 7))
+        assertEquals("a game is in it", null, StagedP2pWorkerStore.unclaimedIn(staged, joined))
+        assertTrue(StagedP2pWorkerStore.write(joined, session("b"), 7))
+        assertEquals("the game is in another", session("a"), StagedP2pWorkerStore.unclaimedIn(staged, joined))
+    }
+
+    @Test fun aLateAnswerAboutAnOldRoomKeepsTheRecordOfTheNewOne() {
+        val joined = File(folder.root, "joined.json")
+        assertTrue(StagedP2pWorkerStore.write(joined, session("new"), 7))
+        StagedP2pWorkerStore.deleteIfOf(joined, "old")
+        assertTrue(joined.exists())
+        StagedP2pWorkerStore.deleteIfOf(joined, "new")
+        assertFalse(joined.exists())
+    }
+
     @Test fun aGameThatClosesDropsOnlyItsRoom() {
         assertTrue("staged for it", stagedGoesWithGame("a", null, 900, 1_000))
         assertTrue("an invite it entered while open", stagedGoesWithGame("a", "a", 50_000, 1_000))

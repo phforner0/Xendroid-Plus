@@ -487,7 +487,7 @@ class MultiplayerP2pTest {
         assertFalse(SystemLink.isValidP2pToken("XDP2O:abc def"))
     }
 
-    @Test fun workerCoordinatorDoesNotAdvanceSinceSeqWhenSignalFailsAndResetsCleanly() = runTest {
+    @Test fun workerCoordinatorAdvancesSinceSeqKeepsFailedSignalAndResetsCleanly() = runTest {
         LocalHttpServer { req ->
             when {
                 req.path.startsWith("/v1/rooms/XY99ZZ/poll") ->
@@ -513,21 +513,23 @@ class MultiplayerP2pTest {
                 applyAnswer = { false },
             )
 
-            // First tick: acceptOffer fails (boot race) -> sinceSeq must remain 0.
+            // First tick: acceptOffer fails (boot race) -> the cursor moves on and the offer is kept.
             val first = coord.stepOnce().getOrThrow()
             assertEquals(0, first.answersSent)
-            assertEquals(0L, coord.sinceSeq)
+            assertEquals(5L, coord.sinceSeq)
 
-            // Second tick: retries offer seq=5 and succeeds -> sinceSeq advances to 5.
+            // Second tick: retries offer seq=5 and succeeds.
             val second = coord.stepOnce().getOrThrow()
             assertEquals(1, second.answersSent)
             assertEquals(5L, coord.sinceSeq)
 
-            // Reset tracking clears sinceSeq back to 0.
+            // An offer already answered is not answered again after a reset: the host refuses a second one.
             coord.resetTracking()
-            assertEquals(0L, coord.sinceSeq)
+            assertEquals(5L, coord.sinceSeq)
+            assertEquals(0, coord.stepOnce().getOrThrow().answersSent)
+            assertEquals(2, acceptAttempts)
 
-            // Concurrent resetTracking() during an in-flight stepOnce() must not overwrite sinceSeq.
+            // A resetTracking() during an in-flight stepOnce() drops the answer made before it, and the offer is accepted anew.
             var resetInjected = false
             lateinit var raceCoord: P2pWorkerCoordinator
             raceCoord = P2pWorkerCoordinator(
@@ -547,11 +549,103 @@ class MultiplayerP2pTest {
                 },
                 applyAnswer = { false },
             )
-            raceCoord.stepOnce().getOrThrow()
-            assertEquals(0L, raceCoord.sinceSeq)
+            assertEquals(0, raceCoord.stepOnce().getOrThrow().answersSent)
             val afterReset = raceCoord.stepOnce().getOrThrow()
             assertEquals(1, afterReset.answersSent)
             assertEquals(5L, raceCoord.sinceSeq)
+        }
+    }
+
+    @Test fun anAnswerThatFailsHoldsNobodyAndIsGivenUp() = runTest {
+        FakeRoom("a", "b").use { room ->
+            val tried = mutableListOf<String>()
+            val host = room.host { tried += it; it != "XDP2A:bad" }
+            assertEquals(2, host.stepOnce().getOrThrow().offersSent)
+            room.post("a", "answer", "XDP2A:bad")
+            room.post("b", "answer", "XDP2A:good")
+            assertEquals(1, host.stepOnce().getOrThrow().answersApplied)
+            assertEquals(listOf("XDP2A:bad", "XDP2A:good"), tried)
+            assertEquals(2L, host.sinceSeq)
+
+            repeat(P2pWorkerCoordinator.MAX_SIGNAL_ATTEMPTS + 3) { host.stepOnce().getOrThrow() }
+            assertEquals(P2pWorkerCoordinator.MAX_SIGNAL_ATTEMPTS, tried.count { it == "XDP2A:bad" })
+            assertEquals(1, tried.count { it == "XDP2A:good" })
+        }
+    }
+
+    @Test fun aNewerAnswerReplacesTheOneStillFailing() = runTest {
+        FakeRoom("a").use { room ->
+            val tried = mutableListOf<String>()
+            val host = room.host { tried += it; it == "XDP2A:new" }
+            host.stepOnce().getOrThrow()
+            room.post("a", "answer", "XDP2A:old")
+            assertEquals(0, host.stepOnce().getOrThrow().answersApplied)
+            room.post("a", "answer", "XDP2A:new")
+            assertEquals(1, host.stepOnce().getOrThrow().answersApplied)
+            host.stepOnce().getOrThrow()
+            assertEquals(listOf("XDP2A:old", "XDP2A:new"), tried)
+        }
+    }
+
+    @Test fun anAnswerNotDeliveredIsSentAgainWithoutAcceptingTwice() = runTest {
+        FakeRoom("host").use { room ->
+            var accepted = 0
+            val client = room.client { "XDP2A:reply${++accepted}" }
+            room.post("host", "offer", "XDP2O:first")
+            room.refuseSignals = true
+            assertEquals(0, client.stepOnce().getOrThrow().answersSent)
+            room.refuseSignals = false
+            assertEquals(1, client.stepOnce().getOrThrow().answersSent)
+            assertEquals(0, client.stepOnce().getOrThrow().answersSent)
+            assertEquals(1, accepted)
+            assertEquals(2, room.sent.size)
+            assertTrue(room.sent.all { it.contains("XDP2A:reply1") })
+        }
+    }
+
+    @Test fun aHostResetOffersAgainAndIgnoresAnswersToTheOldOffers() = runTest {
+        FakeRoom("a").use { room ->
+            val tried = mutableListOf<String>()
+            val host = room.host { tried += it; it != "XDP2A:failing" }
+            host.stepOnce().getOrThrow()
+            room.post("a", "answer", "XDP2A:failing")
+            host.stepOnce().getOrThrow()
+            tried.clear()
+
+            host.resetTracking()
+            assertEquals(1L, host.sinceSeq)
+            // Posted before the new offer went out, so it answers the old one.
+            room.post("a", "answer", "XDP2A:late")
+            val step = host.stepOnce().getOrThrow()
+            assertEquals(1, step.offersSent)
+            assertEquals(0, step.answersApplied)
+            assertEquals(emptyList<String>(), tried)
+
+            room.post("a", "answer", "XDP2A:fresh")
+            assertEquals(1, host.stepOnce().getOrThrow().answersApplied)
+            assertEquals(listOf("XDP2A:fresh"), tried)
+            assertEquals(2, room.sent.size)
+        }
+    }
+
+    @Test fun aClientResetAcceptsAnewOnlyTheOfferItHadNotAnswered() = runTest {
+        FakeRoom("host").use { room ->
+            val accepted = mutableListOf<String>()
+            val client = room.client { accepted += it; "XDP2A:reply${accepted.size}" }
+            room.post("host", "offer", "XDP2O:first")
+            room.refuseSignals = true
+            client.stepOnce().getOrThrow()
+            room.refuseSignals = false
+            // The reply already made belongs to the agent the reset destroyed.
+            client.resetTracking()
+            assertEquals(1, client.stepOnce().getOrThrow().answersSent)
+            assertTrue(room.sent.last().contains("XDP2A:reply2"))
+
+            client.resetTracking()
+            assertEquals(0, client.stepOnce().getOrThrow().answersSent)
+            room.post("host", "offer", "XDP2O:second")
+            assertEquals(1, client.stepOnce().getOrThrow().answersSent)
+            assertEquals(listOf("XDP2O:first", "XDP2O:first", "XDP2O:second"), accepted)
         }
     }
 
@@ -605,6 +699,53 @@ class MultiplayerP2pTest {
         val ready = NativeNetworkStatus.parseNetplayStatus("""{"network_enabled":true,"config_ready":true}""")
         assertNotNull(ready)
         assertTrue(ready!!.configReady)
+    }
+
+    /** A signaling room as one of its players sees it: the [others] in it and what they post, read past the cursor. */
+    private class FakeRoom(vararg others: String) : AutoCloseable {
+        private val signals = CopyOnWriteArrayList<String>()
+        private val peers = others.joinToString(",") { """{"peerId":"$it"}""" }
+        val sent = CopyOnWriteArrayList<String>()
+        @Volatile var refuseSignals = false
+
+        private val server = LocalHttpServer { req ->
+            when {
+                req.path.contains("/poll") -> {
+                    val since = req.path.substringAfter("since=").toInt()
+                    200 to """{"seq":${signals.size},"peers":[$peers],"signals":[${signals.drop(since).joinToString(",")}]}"""
+                }
+                req.path.endsWith("/signal") -> {
+                    sent += req.body
+                    if (refuseSignals) 500 to "{}" else 204 to ""
+                }
+                else -> 404 to "{}"
+            }
+        }
+
+        fun post(from: String, kind: String, sdp: String) {
+            signals += """{"seq":${signals.size + 1},"from":"$from","to":"me","kind":"$kind","sdp":"$sdp"}"""
+        }
+
+        fun host(applyAnswer: suspend (String) -> Boolean) = coordinator(true, { null }, applyAnswer)
+        fun client(acceptOffer: suspend (String) -> String?) = coordinator(false, acceptOffer, { false })
+
+        private fun coordinator(
+            isHost: Boolean,
+            acceptOffer: suspend (String) -> String?,
+            applyAnswer: suspend (String) -> Boolean,
+        ) = P2pWorkerCoordinator(
+            client = P2pSignalingClient(),
+            baseUrl = server.baseUrl,
+            room = "AB12CD",
+            myPeerId = "me",
+            token = "tok",
+            isHost = isHost,
+            createOffer = { "XDP2O:offer" },
+            acceptOffer = acceptOffer,
+            applyAnswer = applyAnswer,
+        )
+
+        override fun close() = server.close()
     }
 
     private class LocalHttpServer(private val handler: (Req) -> Pair<Int, String>) : AutoCloseable {

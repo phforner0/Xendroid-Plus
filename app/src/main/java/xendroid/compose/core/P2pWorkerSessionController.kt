@@ -52,7 +52,7 @@ object StagedP2pWorkerStore {
         return write(fileFor(context), session, null).also { saved -> if (saved) replaced?.let(::leave) }
     }
 
-    private fun write(file: File, session: WorkerSession, pid: Int?): Boolean = runCatching {
+    internal fun write(file: File, session: WorkerSession, pid: Int?): Boolean = runCatching {
         val json = buildJsonObject {
             put("base_url", session.baseUrl.trim())
             put("room", SystemLink.normalizeRoomCode(session.room))
@@ -68,8 +68,8 @@ object StagedP2pWorkerStore {
 
     /**
      * Takes this device off the room's list. Best effort and off the caller's scope (the screen that
-     * asked may be gone); with no network it stays listed until the room itself expires, which the
-     * others' polls keep putting off.
+     * asked may be gone); with no network it stays listed until its place is given to another or
+     * the room expires, 5 minutes after its host was last seen.
      */
     fun leave(session: WorkerSession) {
         leaving.launch { P2pSignalingClient().leaveRoom(session.baseUrl, session.room, session.token) }
@@ -103,7 +103,29 @@ object StagedP2pWorkerStore {
         runCatching { fileFor(context).delete() }
     }
 
+    /** Unstages the room for something else to be played, and leaves it unless a game is in it: that one leaves by itself. */
+    fun drop(context: Context) {
+        val unclaimed = unclaimedIn(fileFor(context), fileFor(context, JOINED_FILE))
+        clear(context)
+        unclaimed?.let(::leave)
+    }
+
+    internal fun unclaimedIn(staged: File, joined: File): WorkerSession? =
+        unclaimedRoom(read(staged)?.first, read(joined)?.first?.token) { it.token }
+
+    /** The room of [token] is gone from the server: off the records, unless they hold another one by now. */
+    @Synchronized
+    fun forget(context: Context, token: String) {
+        deleteIfOf(fileFor(context, JOINED_FILE), token)
+        deleteIfOf(fileFor(context), token)
+    }
+
+    internal fun deleteIfOf(file: File, token: String) {
+        if (read(file)?.first?.token == token) runCatching { file.delete() }
+    }
+
     /** From the game's process [pid], as it enters the room; [clearJoined] as it leaves. */
+    @Synchronized
     fun markJoined(context: Context, session: WorkerSession, pid: Int): Boolean =
         write(fileFor(context, JOINED_FILE), session, pid)
 
@@ -161,24 +183,82 @@ class P2pWorkerCoordinator(
     var peers: List<P2pSignalingClient.PeerSummary> = emptyList()
         private set
 
+    /** A signal read from the room and not settled yet; [answer] is the client's reply to it, once made. */
+    private class PendingSignal(val seq: Long, val from: String, val sdp: String) {
+        var attempts = 0
+
+        /** Repeated as is when only its delivery failed: accepting again would start another ICE agent. */
+        @Volatile
+        var answer: String? = null
+    }
+
     private val stateLock = Any()
     private val resetGeneration = java.util.concurrent.atomic.AtomicInteger(0)
     private val offeredPeerIds = HashSet<String>()
-    private val acceptedOfferKeys = HashSet<String>()
-    private val appliedAnswerKeys = HashSet<String>()
+
+    /** Peers offered before a reset and not again yet: what they answer is for a session that is gone. */
+    private val staleAnswerPeers = HashSet<String>()
+    private val lastSeqFrom = HashMap<String, Long>()
+
+    /** The newest unsettled signal of each peer, tried again at every step. */
+    private val pending = HashMap<String, PendingSignal>()
 
     /**
-     * Thread-safely resets local dedup/cursor state (e.g. after Reset P2P) so signals are
-     * re-exchanged. Any in-flight [stepOnce] from an earlier generation discards its stale update.
+     * Thread-safely follows a Reset P2P; any in-flight [stepOnce] from an earlier generation discards
+     * its update. The cursor stays: signals already read belong to the sessions just destroyed, and
+     * the ICE agent refuses a second remote description, so replaying them ruins the new session.
+     * - Host: every peer gets a new offer; answers to the old ones are dropped.
+     * - Client: waits for the host's next offer; one it had not answered yet is accepted anew.
      */
     fun resetTracking() {
         synchronized(stateLock) {
             resetGeneration.incrementAndGet()
-            sinceSeq = 0L
-            offeredPeerIds.clear()
-            acceptedOfferKeys.clear()
-            appliedAnswerKeys.clear()
+            if (isHost) {
+                staleAnswerPeers += offeredPeerIds
+                offeredPeerIds.clear()
+                pending.clear()
+            } else {
+                pending.values.forEach {
+                    it.answer = null
+                    it.attempts = 0
+                }
+            }
         }
+    }
+
+    /** Files [poll]'s signals and moves the cursor past them, whatever comes of each. Under [stateLock]. */
+    private fun takeSignals(poll: P2pSignalingClient.PollResult): List<PendingSignal> {
+        val kind = if (isHost) "answer" else "offer"
+        val prefix = if (isHost) SystemLink.P2P_ANSWER_PREFIX else SystemLink.P2P_OFFER_PREFIX
+        for (sig in poll.signals) {
+            if (sig.seq <= (lastSeqFrom[sig.from] ?: -1L)) continue
+            lastSeqFrom[sig.from] = sig.seq
+            val sdp = sig.sdp.trim()
+            if (!sig.kind.equals(kind, ignoreCase = true)) continue
+            if (!sdp.startsWith(prefix) || !SystemLink.isValidP2pToken(sdp)) continue
+            if (sig.from in staleAnswerPeers) continue
+            pending[sig.from] = PendingSignal(sig.seq, sig.from, sdp)
+        }
+        sinceSeq = maxOf(sinceSeq, poll.seq)
+        return pending.values.sortedBy { it.seq }
+    }
+
+    /** True when [signal] is settled: applied on the host, answered and delivered on the client. */
+    private suspend fun handle(signal: PendingSignal, gen: Int): Boolean {
+        if (isHost) return applyAnswer(signal.sdp)
+        val answer = signal.answer ?: acceptOffer(signal.sdp)?.trim().orEmpty()
+        if (!answer.startsWith(SystemLink.P2P_ANSWER_PREFIX) || !SystemLink.isValidP2pToken(answer)) return false
+        val current = synchronized(stateLock) {
+            (resetGeneration.get() == gen).also { if (it) signal.answer = answer }
+        }
+        return current && client.sendSignal(
+            baseUrl = baseUrl,
+            roomCode = room,
+            token = token,
+            to = signal.from,
+            kind = "answer",
+            sdp = answer,
+        ).isSuccess
     }
 
     suspend fun stepOnce(): Result<StepSummary> {
@@ -189,23 +269,20 @@ class P2pWorkerCoordinator(
         val poll = pollRes.getOrElse { return Result.failure(it) }
         peers = poll.peers
 
-        if (resetGeneration.get() != gen) {
-            return Result.success(
-                StepSummary(
-                    seq = sinceSeq,
-                    peers = peers,
-                    offersSent = 0,
-                    answersSent = 0,
-                    answersApplied = 0,
-                )
+        val signals = synchronized(stateLock) {
+            if (resetGeneration.get() == gen) takeSignals(poll) else null
+        } ?: return Result.success(
+            StepSummary(
+                seq = sinceSeq,
+                peers = peers,
+                offersSent = 0,
+                answersSent = 0,
+                answersApplied = 0,
             )
-        }
+        )
 
         var offersSent = 0
-        var answersSent = 0
-        var answersApplied = 0
-        var allSignalsHandled = true
-        var maxHandledSeq = startSeq
+        var settled = 0
 
         if (isHost) {
             for (peer in poll.peers) {
@@ -230,6 +307,7 @@ class P2pWorkerCoordinator(
                         val recorded = synchronized(stateLock) {
                             if (resetGeneration.get() == gen) {
                                 offeredPeerIds += peer.peerId
+                                staleAnswerPeers -= peer.peerId
                                 true
                             } else {
                                 false
@@ -239,117 +317,39 @@ class P2pWorkerCoordinator(
                     }
                 }
             }
-            for (sig in poll.signals) {
-                if (resetGeneration.get() != gen) break
-                if (!sig.kind.equals("answer", ignoreCase = true)) {
-                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
-                    continue
-                }
-                val key = "${sig.seq}:${sig.from}"
-                val alreadyApplied = synchronized(stateLock) {
-                    resetGeneration.get() == gen && key in appliedAnswerKeys
-                }
-                if (alreadyApplied) {
-                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
-                    continue
-                }
-                val sdp = sig.sdp.trim()
-                if (sdp.startsWith(SystemLink.P2P_ANSWER_PREFIX) && SystemLink.isValidP2pToken(sdp)) {
-                    if (applyAnswer(sdp)) {
-                        val recorded = synchronized(stateLock) {
-                            if (resetGeneration.get() == gen) {
-                                appliedAnswerKeys += key
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        if (!recorded) break
-                        answersApplied++
-                        maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
-                    } else {
-                        // Do not advance sinceSeq past an answer that failed to apply
-                        // (e.g. during boot race); retry on the next poll.
-                        allSignalsHandled = false
-                        break
-                    }
-                } else {
-                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
-                }
-            }
-        } else {
-            for (sig in poll.signals) {
-                if (resetGeneration.get() != gen) break
-                if (!sig.kind.equals("offer", ignoreCase = true)) {
-                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
-                    continue
-                }
-                val key = "${sig.seq}:${sig.from}"
-                val alreadyAccepted = synchronized(stateLock) {
-                    resetGeneration.get() == gen && key in acceptedOfferKeys
-                }
-                if (alreadyAccepted) {
-                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
-                    continue
-                }
-                val sdp = sig.sdp.trim()
-                if (sdp.startsWith(SystemLink.P2P_OFFER_PREFIX) && SystemLink.isValidP2pToken(sdp)) {
-                    val answer = acceptOffer(sdp)?.trim().orEmpty()
-                    if (resetGeneration.get() != gen) break
-                    if (answer.startsWith(SystemLink.P2P_ANSWER_PREFIX) && SystemLink.isValidP2pToken(answer)) {
-                        val sent = client.sendSignal(
-                            baseUrl = baseUrl,
-                            roomCode = room,
-                            token = token,
-                            to = sig.from,
-                            kind = "answer",
-                            sdp = answer,
-                        )
-                        if (sent.isSuccess) {
-                            val recorded = synchronized(stateLock) {
-                                if (resetGeneration.get() == gen) {
-                                    acceptedOfferKeys += key
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-                            if (!recorded) break
-                            answersSent++
-                            maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
-                        } else {
-                            // Keep sinceSeq behind this offer so answer delivery retries next tick.
-                            allSignalsHandled = false
-                            break
-                        }
-                    } else {
-                        allSignalsHandled = false
-                        break
-                    }
-                } else {
-                    maxHandledSeq = maxOf(maxHandledSeq, sig.seq)
-                }
-            }
         }
 
-        // Only advance sinceSeq if no concurrent resetTracking() invalidated this generation.
-        val finalSeq = synchronized(stateLock) {
-            if (resetGeneration.get() == gen) {
-                sinceSeq = if (allSignalsHandled) maxOf(sinceSeq, poll.seq) else maxHandledSeq
+        // One that fails (e.g. the core still booting) waits for the next step without holding the others.
+        for (signal in signals) {
+            if (resetGeneration.get() != gen) break
+            val done = handle(signal, gen)
+            val recorded = synchronized(stateLock) {
+                if (resetGeneration.get() == gen) {
+                    signal.attempts++
+                    if (done || signal.attempts >= MAX_SIGNAL_ATTEMPTS) pending.remove(signal.from)
+                    true
+                } else {
+                    false
+                }
             }
-            sinceSeq
+            if (done && recorded) settled++
         }
 
         return Result.success(
             StepSummary(
-                seq = finalSeq,
+                seq = sinceSeq,
                 peers = peers,
                 offersSent = offersSent,
-                answersSent = answersSent,
-                answersApplied = answersApplied,
+                answersSent = if (isHost) 0 else settled,
+                answersApplied = if (isHost) settled else 0,
             )
         )
     }
 
     suspend fun leave(): Result<Unit> = client.leaveRoom(baseUrl, room, token)
+
+    companion object {
+        /** About a minute at the caller's 2.5 s pace: longer than a game takes to accept signals after it opens. */
+        internal const val MAX_SIGNAL_ATTEMPTS = 24
+    }
 }

@@ -9,7 +9,9 @@ export const MAX_BODY_BYTES = 4096;
 export const MAX_PEERS_PER_ROOM = 16;
 export const ROOM_TTL_SEC = 300; // 5 minutes
 export const ROOM_TTL_MS = ROOM_TTL_SEC * 1000;
-export const PEER_STALE_SEC = 90; // Evict peers that stop polling/signaling for 90 s
+// A client silent this long loses its slot, but only when the room is full. Otherwise
+// host and clients are kept for ROOM_TTL: Android freezes apps the user switched away from.
+export const PEER_STALE_SEC = 90;
 export const PEER_STALE_MS = PEER_STALE_SEC * 1000;
 export const ROOM_CODE_REGEX = /^[A-Z2-9]{4,8}$/;
 export const ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -23,8 +25,13 @@ export const RATE_LIMIT_WINDOW_MS = 60_000;
 // while bounding individual authenticated peers separately.
 export const RATE_LIMIT_MAX_REQUESTS = 240;
 export const PEER_RATE_LIMIT_MAX_REQUESTS = 60;
+export const MAX_RATE_BUCKETS = 4096;
 
 const ALLOWED_SIGNAL_KINDS = new Set(["offer", "answer", "candidate"]);
+
+const HOST_VIRTUAL_IP = "10.251.0.1";
+// The only token shape generateToken() issues.
+const ISSUED_TOKEN_REGEX = /^[0-9a-f]{48}$/;
 
 const ipBuckets = new Map();
 const peerBuckets = new Map();
@@ -34,18 +41,20 @@ export function resetRateLimiter() {
   peerBuckets.clear();
 }
 
+export function rateBucketSizes() {
+  return { ip: ipBuckets.size, peer: peerBuckets.size };
+}
+
 function checkBucketLimit(buckets, key, now, limit, windowMs) {
   let bucket = buckets.get(key);
   if (!bucket || now - bucket.windowStart >= windowMs) {
+    // Re-inserting keeps Map order = window age, so the first key is the oldest one.
+    buckets.delete(key);
+    if (buckets.size >= MAX_RATE_BUCKETS) buckets.delete(buckets.keys().next().value);
     bucket = { windowStart: now, count: 0 };
     buckets.set(key, bucket);
   }
   bucket.count += 1;
-  if (buckets.size > 4096) {
-    for (const [k, b] of buckets) {
-      if (now - b.windowStart >= windowMs) buckets.delete(k);
-    }
-  }
   return bucket.count <= limit;
 }
 
@@ -54,7 +63,7 @@ export function checkIpRateLimit(ip, now = Date.now(), limit = RATE_LIMIT_MAX_RE
 }
 
 export function checkPeerRateLimit(token, now = Date.now(), limit = PEER_RATE_LIMIT_MAX_REQUESTS, windowMs = RATE_LIMIT_WINDOW_MS) {
-  if (!token) return true;
+  if (!ISSUED_TOKEN_REGEX.test(token || "")) return true;
   return checkBucketLimit(peerBuckets, token, now, limit, windowMs);
 }
 
@@ -202,8 +211,29 @@ export class RoomDurableObject {
     return false;
   }
 
+  evictPeer(peer) {
+    this.sql.exec("DELETE FROM peers WHERE peer_id = ?", peer.peer_id);
+    this.sql.exec(
+      "DELETE FROM signals WHERE from_peer = ? OR to_peer = ? OR to_peer = ?",
+      peer.peer_id,
+      peer.peer_id,
+      peer.virtual_ip
+    );
+  }
+
+  // Frees the longest-silent client of a full room. Never the host.
+  evictAbsentClient(now) {
+    const absent = [...this.sql.exec(
+      "SELECT peer_id, virtual_ip FROM peers WHERE last_seen <= ? ORDER BY last_seen ASC",
+      now - this.peerStaleMs()
+    )].find((r) => r.virtual_ip !== HOST_VIRTUAL_IP);
+    if (!absent) return false;
+    this.evictPeer(absent);
+    return true;
+  }
+
   pruneStalePeers(now = Date.now(), excludePeerId = null) {
-    const cutoff = now - this.peerStaleMs();
+    const cutoff = now - ROOM_TTL_MS;
     const stale = [...this.sql.exec(
       "SELECT peer_id, virtual_ip FROM peers WHERE last_seen <= ?",
       cutoff
@@ -211,19 +241,11 @@ export class RoomDurableObject {
     if (stale.length === 0) return false;
 
     // A P2P star room cannot function once the host (10.251.0.1) disappears.
-    if (stale.some((r) => r.virtual_ip === "10.251.0.1")) {
+    if (stale.some((r) => r.virtual_ip === HOST_VIRTUAL_IP)) {
       this.wipeRoom();
       return true;
     }
-    for (const r of stale) {
-      this.sql.exec("DELETE FROM peers WHERE peer_id = ?", r.peer_id);
-      this.sql.exec(
-        "DELETE FROM signals WHERE from_peer = ? OR to_peer = ? OR to_peer = ?",
-        r.peer_id,
-        r.peer_id,
-        r.virtual_ip
-      );
-    }
+    for (const r of stale) this.evictPeer(r);
     const remaining = [...this.sql.exec("SELECT COUNT(*) AS cnt FROM peers")];
     if (Number(remaining[0]?.cnt || 0) === 0) {
       this.wipeRoom();
@@ -299,7 +321,7 @@ export class RoomDurableObject {
       const meta = sanitizePeerMeta(parsed.data);
       const peerId = generatePeerId();
       const token = generateToken();
-      const virtualIp = "10.251.0.1";
+      const virtualIp = HOST_VIRTUAL_IP;
       const expiresAt = now + ROOM_TTL_MS;
 
       this.sql.exec(
@@ -344,7 +366,7 @@ export class RoomDurableObject {
 
       const peerRows = [...this.sql.exec("SELECT COUNT(*) AS cnt FROM peers")];
       const count = Number(peerRows[0]?.cnt || 0);
-      if (count >= MAX_PEERS_PER_ROOM) {
+      if (count >= MAX_PEERS_PER_ROOM && !this.evictAbsentClient(now)) {
         return errorResponse(409, "room_full", "Room reached maximum 16 peers");
       }
 
@@ -384,7 +406,6 @@ export class RoomDurableObject {
         now,
         now
       );
-      await this.touchTtl(now);
 
       return jsonResponse(200, {
         peerId,
@@ -410,6 +431,8 @@ export class RoomDurableObject {
       if (this.pruneStalePeers(now, caller.peer_id)) {
         return errorResponse(404, "room_not_found", "Room closed because host disconnected");
       }
+      // Only the host renews the room, so clients cannot keep an abandoned one alive.
+      if (caller.virtual_ip === HOST_VIRTUAL_IP) await this.touchTtl(now);
 
       const to = typeof parsed.data.to === "string" ? parsed.data.to.trim() : "";
       const kind = typeof parsed.data.kind === "string" ? parsed.data.kind.trim().toLowerCase() : "";
@@ -439,7 +462,6 @@ export class RoomDurableObject {
       );
       const maxSeqRow = [...this.sql.exec("SELECT COALESCE(MAX(seq), 0) AS m FROM signals")];
       this.sql.exec("UPDATE room_meta SET seq = ? WHERE id = 1", Number(maxSeqRow[0]?.m || 0));
-      await this.touchTtl(now);
 
       return jsonResponse(204, null);
     }
@@ -461,7 +483,7 @@ export class RoomDurableObject {
       if (this.pruneStalePeers(now, caller.peer_id)) {
         return errorResponse(404, "room_not_found", "Room closed because host disconnected");
       }
-      await this.touchTtl(now);
+      if (caller.virtual_ip === HOST_VIRTUAL_IP) await this.touchTtl(now);
 
       const pageLimit = 64;
       const fetchedRows = [...this.sql.exec(
@@ -505,26 +527,18 @@ export class RoomDurableObject {
         return errorResponse(401, "unauthorized", "Missing or invalid bearer token");
       }
 
-      if (caller.virtual_ip === "10.251.0.1") {
+      if (caller.virtual_ip === HOST_VIRTUAL_IP) {
         // Host left: close the star-topology room so clients don't wait indefinitely.
         this.wipeRoom();
         await this.clearAlarmSafe();
         return jsonResponse(204, null);
       }
 
-      this.sql.exec("DELETE FROM peers WHERE peer_id = ?", caller.peer_id);
-      this.sql.exec(
-        "DELETE FROM signals WHERE from_peer = ? OR to_peer = ? OR to_peer = ?",
-        caller.peer_id,
-        caller.peer_id,
-        caller.virtual_ip
-      );
+      this.evictPeer(caller);
       const remaining = [...this.sql.exec("SELECT COUNT(*) AS cnt FROM peers")];
       if (Number(remaining[0]?.cnt || 0) === 0) {
         this.wipeRoom();
         await this.clearAlarmSafe();
-      } else {
-        await this.touchTtl(now);
       }
       return jsonResponse(204, null);
     }

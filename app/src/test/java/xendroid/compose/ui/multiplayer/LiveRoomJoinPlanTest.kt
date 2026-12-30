@@ -20,6 +20,14 @@ class LiveRoomJoinPlanTest {
         }
     }
 
+    @Test fun systemLinkLeftOnIsSwitchedOffWithLiveAlreadyOn() {
+        assertEquals(LiveRoomJoinPlan.Launch(true), LiveRoomJoinPlan.of(true, true, "2", emptyList(), systemLinkOn = true))
+        assertEquals(
+            LiveRoomJoinPlan.ConfirmRisk(true, listOf("60 FPS"), 0),
+            LiveRoomJoinPlan.of(true, true, "2", listOf("60 FPS"), systemLinkOn = true),
+        )
+    }
+
     @Test fun riskyPatchesOrPluginsAreConfirmedFirst() {
         assertEquals(
             LiveRoomJoinPlan.ConfirmRisk(false, listOf("60 FPS"), 0),

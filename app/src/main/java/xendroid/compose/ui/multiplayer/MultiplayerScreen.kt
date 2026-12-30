@@ -371,6 +371,19 @@ fun MultiplayerScreen(
                     workerStatus = null
                     break
                 }
+                // An invite opened over this screen put another room in this one's place.
+                if (staged.token != token) {
+                    workerSinceSeq = 0L
+                    workerPeers = emptyList()
+                    workerRoomActive = staged.room
+                    workerPeerToken = staged.token
+                    workerStatus = NoteTone.INFO to context.getString(
+                        R.string.mp_p2p_worker_room_ready,
+                        staged.room,
+                        staged.virtualIp,
+                    )
+                    break
+                }
                 if (!runningInEmu && staged.baseUrl.isNotBlank()) {
                     // Poll peers/status only; do NOT stage incoming offers into StagedP2pInviteStore,
                     // as :emu's P2pWorkerCoordinator consumes signals directly and double-staging
@@ -381,7 +394,7 @@ fun MultiplayerScreen(
                     }.onFailure { err ->
                         val msg = err.message.orEmpty()
                         if (msg.startsWith("HTTP 404:") || msg.startsWith("HTTP 401:")) {
-                            withContext(Dispatchers.IO) { StagedP2pWorkerStore.clear(context) }
+                            withContext(Dispatchers.IO) { StagedP2pWorkerStore.forget(context, token) }
                             workerRoomActive = null
                             workerPeerToken = null
                             workerPeers = emptyList()
@@ -449,7 +462,7 @@ fun MultiplayerScreen(
                     )
                 } else {
                     workerStatus = NoteTone.WARN to if (entry == RoomEntry.NOT_SAVED) context.getString(R.string.mp_room_not_saved)
-                    else context.getString(R.string.mp_p2p_worker_err, failure?.message ?: "error")
+                    else context.getString(R.string.mp_p2p_worker_err, failure?.message ?: context.getString(R.string.mp_lobbies_unknown_reason))
                 }
             }
         }
@@ -514,7 +527,7 @@ fun MultiplayerScreen(
                     )
                 } else {
                     workerStatus = NoteTone.WARN to if (entry == RoomEntry.NOT_SAVED) context.getString(R.string.mp_room_not_saved)
-                    else context.getString(R.string.mp_p2p_worker_err, failure?.message ?: "error")
+                    else context.getString(R.string.mp_p2p_worker_err, failure?.message ?: context.getString(R.string.mp_lobbies_unknown_reason))
                 }
             }
         }
@@ -570,8 +583,7 @@ fun MultiplayerScreen(
             }
             is SystemLink.JoinInvite.RelayRoom -> {
                 StagedP2pInviteStore.stage(context, null)
-                StagedP2pWorkerStore.load(context)?.let(StagedP2pWorkerStore::leave)
-                StagedP2pWorkerStore.clear(context)
+                StagedP2pWorkerStore.drop(context)
                 workerRoomActive = null
                 workerPeerToken = null
                 workerPeers = emptyList()
@@ -705,8 +717,7 @@ fun MultiplayerScreen(
         joinGameId = null
         joinRisk = null
         StagedP2pInviteStore.stage(context, null)
-        StagedP2pWorkerStore.load(context)?.let(StagedP2pWorkerStore::leave)
-        StagedP2pWorkerStore.clear(context)
+        StagedP2pWorkerStore.drop(context)
         workerRoomActive = null
         workerPeerToken = null
         workerPeers = emptyList()
@@ -726,6 +737,7 @@ fun MultiplayerScreen(
             networkMode = rawOf("Live|network_mode"),
             riskyPatches = report?.flaggedPatches.orEmpty(),
             riskyPlugins = report?.takeIf { it.hasPluginWarning }?.activePluginCount ?: 0,
+            systemLinkOn = boolOf("Network|systemlink"),
         )
         when (plan) {
             is LiveRoomJoinPlan.Launch -> launchJoined(game, plan.switchOnLive, false)
